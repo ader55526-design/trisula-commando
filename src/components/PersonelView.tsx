@@ -116,31 +116,51 @@ export default function PersonelView({
   const [buktiAduan, setBuktiAduan] = useState("");
   const [submittingAduan, setSubmittingAduan] = useState(false);
 
-  const calibrateGps = useCallback(() => {
+  // Refs to prevent callback/offset identity changes from re-triggering mount effects
+  const serverOffsetRef = useRef(serverOffsetMs);
+  serverOffsetRef.current = serverOffsetMs;
+  const onSyncServerTimeRef = useRef(onSyncServerTime);
+  onSyncServerTimeRef.current = onSyncServerTime;
+  const onConfigUpdateRef = useRef(onConfigUpdate);
+  onConfigUpdateRef.current = onConfigUpdate;
+  const onAuthExpiredRef = useRef(onAuthExpired);
+  onAuthExpiredRef.current = onAuthExpired;
+  const showToastRef = useRef(showToast);
+  showToastRef.current = showToast;
+  const gpsBusyRef = useRef(false);
+  const bootstrappedSessionRef = useRef("");
+
+  const calibrateGps = useCallback((notify = false) => {
     if (typeof navigator === "undefined" || !navigator.geolocation) {
       setGpsError("Perangkat / browser tidak mendukung GPS.");
       return;
     }
+    if (gpsBusyRef.current) return;
+    gpsBusyRef.current = true;
     setGpsError("");
     navigator.geolocation.getCurrentPosition(
       (pos) => {
+        gpsBusyRef.current = false;
         setGps({
           lat: pos.coords.latitude,
           lng: pos.coords.longitude,
           acc: Math.round(pos.coords.accuracy),
         });
-        showToast("Koordinat GPS terkalibrasi.", "success");
+        if (notify) {
+          showToastRef.current("Koordinat GPS terkalibrasi.", "success");
+        }
       },
       (err) => {
+        gpsBusyRef.current = false;
         setGpsError(
           err.code === 1
             ? "Izin lokasi ditolak. Aktifkan izin lokasi di browser HP Anda."
             : "Sinyal GPS lemah. Tekan tombol Kalibrasi GPS di tempat terbuka."
         );
       },
-      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 }
     );
-  }, [showToast]);
+  }, []);
 
   const fetchInitialData = useCallback(
     async (silent = false, historyPage = 1) => {
@@ -161,7 +181,7 @@ export default function PersonelView({
         );
         const data = await res.json();
         if (data.authExpired) {
-          onAuthExpired(data.message);
+          onAuthExpiredRef.current(data.message);
           return;
         }
         if (!data.success) {
@@ -170,10 +190,14 @@ export default function PersonelView({
           return;
         }
 
+        const effectiveOffset = data.serverNowMs
+          ? data.serverNowMs - Date.now()
+          : serverOffsetRef.current;
+
         setLoadState("ready");
         setLoadError("");
-        if (data.serverNowMs) onSyncServerTime(data.serverNowMs);
-        if (data.config) onConfigUpdate(data.config);
+        if (data.serverNowMs) onSyncServerTimeRef.current(data.serverNowMs);
+        if (data.config) onConfigUpdateRef.current(data.config);
         setSesiAktif(data.sesiAktif || null);
         setTotalSesiHariIni(data.totalSesiHariIni || 0);
         setMaxShiftPerHari(data.maxShiftPerHari || 2);
@@ -186,7 +210,7 @@ export default function PersonelView({
         } else {
           setAksi("MASUK");
           if (!isSekwan) {
-            const h = getWibPartsClient(serverOffsetMs).hours;
+            const h = getWibPartsClient(effectiveOffset).hours;
             if (h >= 5 && h < 13) setShift("Shift 1");
             else if (h >= 13 && h < 21) setShift("Shift 2");
             else setShift("Shift 3");
@@ -199,13 +223,16 @@ export default function PersonelView({
         setLoadError("Koneksi internet terputus saat membaca database Neon.");
       }
     },
-    [user.id, user.sessionToken, isSekwan, serverOffsetMs, onAuthExpired, onSyncServerTime, onConfigUpdate]
+    [user.id, user.sessionToken, isSekwan]
   );
 
   useEffect(() => {
-    fetchInitialData(false);
-    calibrateGps();
-  }, [fetchInitialData, calibrateGps]);
+    const sessionKey = `${user.id}:${user.sessionToken}`;
+    if (bootstrappedSessionRef.current === sessionKey) return;
+    bootstrappedSessionRef.current = sessionKey;
+    void fetchInitialData(false);
+    calibrateGps(false);
+  }, [user.id, user.sessionToken, fetchInitialData, calibrateGps]);
 
   const gpsInfo = useMemo(() => {
     if (gps.lat === null || gps.lng === null) {
@@ -825,7 +852,7 @@ export default function PersonelView({
                 </span>
                 <button
                   type="button"
-                  onClick={calibrateGps}
+                  onClick={() => calibrateGps(true)}
                   className="btn-hud btn-hud-ghost text-[11px] py-1 px-2.5"
                 >
                   <RefreshCw className="w-3.5 h-3.5" /> Kalibrasi GPS

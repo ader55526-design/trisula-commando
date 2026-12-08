@@ -191,8 +191,21 @@ export default function AdminView({
   const [newRole, setNewRole] = useState("Karyawan");
   const [newPin, setNewPin] = useState("123456");
 
+  const onAuthExpiredRef = useRef(onAuthExpired);
+  onAuthExpiredRef.current = onAuthExpired;
+  const onConfigUpdateRef = useRef(onConfigUpdate);
+  onConfigUpdateRef.current = onConfigUpdate;
+  const showToastRef = useRef(showToast);
+  showToastRef.current = showToast;
+  const firstDashSearchRef = useRef(true);
+  const firstKarSearchRef = useRef(true);
+
   // Debounce search inputs (300ms)
   useEffect(() => {
+    if (firstDashSearchRef.current) {
+      firstDashSearchRef.current = false;
+      return;
+    }
     const t = setTimeout(() => {
       setDashPage(1);
       setDebouncedDashSearch(dashSearch);
@@ -201,6 +214,10 @@ export default function AdminView({
   }, [dashSearch]);
 
   useEffect(() => {
+    if (firstKarSearchRef.current) {
+      firstKarSearchRef.current = false;
+      return;
+    }
     const t = setTimeout(() => {
       setKaryawanPage(1);
       setDebouncedKaryawanSearch(karyawanSearch);
@@ -244,12 +261,12 @@ export default function AdminView({
           headers: { Authorization: `Bearer ${user.sessionToken}` },
         });
         const data = await res.json();
-        if (data.authExpired) return onAuthExpired(data.message);
+        if (data.authExpired) return onAuthExpiredRef.current(data.message);
         if (data.success) {
           dashCacheRef.current.set(cacheKey, data);
           setDash(data);
           if (data.config) {
-            onConfigUpdate(data.config);
+            onConfigUpdateRef.current(data.config);
             setCfgLat(String(data.config.LokasiKantorLat));
             setCfgLng(String(data.config.LokasiKantorLng));
             setCfgRadius(String(data.config.RadiusMeter));
@@ -267,15 +284,15 @@ export default function AdminView({
             setIstirahat(String(data.config.IstirahatMenit));
           }
         } else {
-          showToast(data.message || "Gagal memuat dashboard.", "error");
+          showToastRef.current(data.message || "Gagal memuat dashboard.", "error");
         }
       } catch {
-        showToast("Gagal menghubungi server dashboard.", "error");
+        showToastRef.current("Gagal menghubungi server dashboard.", "error");
       } finally {
         setLoadingDash(false);
       }
     },
-    [selectedDate, dashPage, debouncedDashSearch, user.sessionToken, onAuthExpired, onConfigUpdate, showToast]
+    [selectedDate, dashPage, debouncedDashSearch, user.sessionToken]
   );
 
   const loadPengaduan = useCallback(
@@ -295,19 +312,19 @@ export default function AdminView({
           headers: { Authorization: `Bearer ${user.sessionToken}` },
         });
         const data = await res.json();
-        if (data.authExpired) return onAuthExpired(data.message);
+        if (data.authExpired) return onAuthExpiredRef.current(data.message);
         if (data.success) {
           aduanCacheRef.current.set(cacheKey, { list: data.list || [], pagination: data.pagination });
           setAduanList(data.list || []);
           setAduanPagination(data.pagination);
         }
       } catch {
-        showToast("Gagal memuat pengaduan.", "error");
+        showToastRef.current("Gagal memuat pengaduan.", "error");
       } finally {
         setLoadingAduan(false);
       }
     },
-    [aduanPage, user.sessionToken, onAuthExpired, showToast]
+    [aduanPage, user.sessionToken]
   );
 
   const loadKaryawan = useCallback(
@@ -332,7 +349,7 @@ export default function AdminView({
           headers: { Authorization: `Bearer ${user.sessionToken}` },
         });
         const data = await res.json();
-        if (data.authExpired) return onAuthExpired(data.message);
+        if (data.authExpired) return onAuthExpiredRef.current(data.message);
         if (data.success) {
           karyawanCacheRef.current.set(cacheKey, {
             list: data.list || [],
@@ -342,12 +359,12 @@ export default function AdminView({
           setKaryawanPagination(data.pagination);
         }
       } catch {
-        showToast("Gagal memuat daftar personel.", "error");
+        showToastRef.current("Gagal memuat daftar personel.", "error");
       } finally {
         setLoadingKaryawan(false);
       }
     },
-    [karyawanPage, debouncedKaryawanSearch, user.sessionToken, onAuthExpired, showToast]
+    [karyawanPage, debouncedKaryawanSearch, user.sessionToken]
   );
 
   const loadRekap = useCallback(
@@ -377,7 +394,7 @@ export default function AdminView({
           headers: { Authorization: `Bearer ${user.sessionToken}` },
         });
         const data = await res.json();
-        if (data.authExpired) return onAuthExpired(data.message);
+        if (data.authExpired) return onAuthExpiredRef.current(data.message);
         if (data.success) {
           const sum = data.summary || {
             totalHadir: 0,
@@ -394,7 +411,7 @@ export default function AdminView({
           setRekapSummary(sum);
         }
       } catch {
-        showToast("Gagal memuat rekapitulasi.", "error");
+        showToastRef.current("Gagal memuat rekapitulasi.", "error");
       } finally {
         setLoadingRekap(false);
       }
@@ -407,8 +424,6 @@ export default function AdminView({
       rekapSearch,
       rekapPage,
       user.sessionToken,
-      onAuthExpired,
-      showToast,
     ]
   );
 

@@ -55,11 +55,31 @@ const DEFAULT_CONFIG: SystemConfig = {
   MaxShiftPerHari: 2,
 };
 
+function WibClock({ serverOffsetMs }: { serverOffsetMs: number }) {
+  const [clockText, setClockText] = useState("--:--:-- WIB");
+
+  useEffect(() => {
+    const updateClock = () => {
+      const wib = getWibPartsClient(serverOffsetMs);
+      setClockText(`${wib.timeFullStr} WIB`);
+    };
+    updateClock();
+    const id = setInterval(updateClock, 1000);
+    return () => clearInterval(id);
+  }, [serverOffsetMs]);
+
+  return (
+    <span className="badge-hud badge-late font-mono-hud">
+      <span className="pulse-dot" />
+      {clockText}
+    </span>
+  );
+}
+
 export default function TrisulaApp() {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [config, setConfig] = useState<SystemConfig>(DEFAULT_CONFIG);
   const [serverOffsetMs, setServerOffsetMs] = useState(0);
-  const [clockText, setClockText] = useState("--:--:-- WIB");
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [modalMedia, setModalMedia] = useState<{
     url: string;
@@ -69,14 +89,45 @@ export default function TrisulaApp() {
 
   // Client-side memory cache for lazy-loaded photos so re-opening is instant (0ms)
   const mediaCacheRef = useRef<Map<string, string>>(new Map());
+  const toastTimersRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
 
   const showToast = useCallback(
     (text: string, type: ToastMessage["type"] = "info") => {
-      const id = Date.now() + Math.floor(Math.random() * 1000);
-      setToasts((prev) => [...prev, { id, text, type }]);
-      setTimeout(() => {
+      const cleanText = text.trim();
+      if (!cleanText) return;
+      const id = Date.now() + Math.floor(Math.random() * 10000);
+
+      setToasts((prev) => {
+        // Deduplicate identical active message and cap stack to max 3 notifications
+        const filtered = prev.filter((t) => !(t.text === cleanText && t.type === type));
+        const removed = prev.filter((t) => t.text === cleanText && t.type === type);
+        for (const r of removed) {
+          const oldTimer = toastTimersRef.current.get(r.id);
+          if (oldTimer) {
+            clearTimeout(oldTimer);
+            toastTimersRef.current.delete(r.id);
+          }
+        }
+        const next = [...filtered, { id, text: cleanText, type }];
+        if (next.length > 3) {
+          const dropped = next.slice(0, next.length - 3);
+          for (const d of dropped) {
+            const oldTimer = toastTimersRef.current.get(d.id);
+            if (oldTimer) {
+              clearTimeout(oldTimer);
+              toastTimersRef.current.delete(d.id);
+            }
+          }
+          return next.slice(-3);
+        }
+        return next;
+      });
+
+      const timer = setTimeout(() => {
+        toastTimersRef.current.delete(id);
         setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, 4500);
+      }, 4000);
+      toastTimersRef.current.set(id, timer);
     },
     []
   );
@@ -106,15 +157,9 @@ export default function TrisulaApp() {
       .catch(() => {});
   }, []);
 
-  useEffect(() => {
-    const updateClock = () => {
-      const wib = getWibPartsClient(serverOffsetMs);
-      setClockText(`${wib.timeFullStr} WIB`);
-    };
-    updateClock();
-    const id = setInterval(updateClock, 1000);
-    return () => clearInterval(id);
-  }, [serverOffsetMs]);
+  const handleConfigUpdate = useCallback((c: SystemConfig) => {
+    setConfig((prev) => ({ ...prev, ...c }));
+  }, []);
 
   const handleLoginSuccess = useCallback((u: UserProfile, cfg?: SystemConfig) => {
     localStorage.setItem("trisula_user_v3", JSON.stringify(u));
@@ -122,9 +167,12 @@ export default function TrisulaApp() {
     if (cfg) setConfig((prev) => ({ ...prev, ...cfg }));
   }, []);
 
+  const userTokenRef = useRef<string | undefined>(undefined);
+  userTokenRef.current = user?.sessionToken;
+
   const handleLogout = useCallback(
     async (expiredMsg?: string) => {
-      const token = user?.sessionToken;
+      const token = userTokenRef.current;
       localStorage.removeItem("trisula_user_v3");
       mediaCacheRef.current.clear();
       setUser(null);
@@ -137,7 +185,14 @@ export default function TrisulaApp() {
       }
       showToast(expiredMsg || "Sesi berhasil diakhiri.", expiredMsg ? "error" : "info");
     },
-    [user?.sessionToken, showToast]
+    [showToast]
+  );
+
+  const handleAuthExpired = useCallback(
+    (msg?: string) => {
+      void handleLogout(msg || "Sesi Anda berakhir. Silakan login ulang.");
+    },
+    [handleLogout]
   );
 
   const handleSyncServerTime = useCallback((serverNowMs: number) => {
@@ -208,10 +263,7 @@ export default function TrisulaApp() {
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap">
-            <span className="badge-hud badge-late font-mono-hud">
-              <span className="pulse-dot" />
-              {clockText}
-            </span>
+            <WibClock serverOffsetMs={serverOffsetMs} />
             {user && (
               <>
                 <span className="badge-hud badge-info hidden sm:inline-flex">
@@ -242,8 +294,8 @@ export default function TrisulaApp() {
           <AdminView
             user={user}
             config={config}
-            onConfigUpdate={(c) => setConfig((prev) => ({ ...prev, ...c }))}
-            onAuthExpired={(msg) => handleLogout(msg)}
+            onConfigUpdate={handleConfigUpdate}
+            onAuthExpired={handleAuthExpired}
             onPreviewLazyMedia={handlePreviewLazyMedia}
             showToast={showToast}
           />
@@ -253,8 +305,8 @@ export default function TrisulaApp() {
             config={config}
             serverOffsetMs={serverOffsetMs}
             onSyncServerTime={handleSyncServerTime}
-            onConfigUpdate={(c) => setConfig((prev) => ({ ...prev, ...c }))}
-            onAuthExpired={(msg) => handleLogout(msg)}
+            onConfigUpdate={handleConfigUpdate}
+            onAuthExpired={handleAuthExpired}
             showToast={showToast}
           />
         )}

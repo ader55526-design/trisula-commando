@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { eq } from "drizzle-orm";
+import { count, desc, eq, sql } from "drizzle-orm";
 import { getDb, pengaduanDisiplin } from "@/db";
 import { extractTokenFromRequest, verifikasiSesiServer } from "@/lib/auth";
 import { getWibParts } from "@/lib/attendance";
@@ -18,42 +18,83 @@ export async function GET(req: Request) {
       });
     }
 
+    const page = Math.max(1, parseInt(url.searchParams.get("page") || "1", 10) || 1);
+    const pageSize = Math.min(
+      50,
+      Math.max(5, parseInt(url.searchParams.get("pageSize") || "15", 10) || 15)
+    );
+
     const db = getDb();
-    const rows = await db.select().from(pengaduanDisiplin);
+    const [grouped, rows] = await Promise.all([
+      db
+        .select({ status: pengaduanDisiplin.statusInvestigasi, total: count() })
+        .from(pengaduanDisiplin)
+        .groupBy(pengaduanDisiplin.statusInvestigasi),
+      db
+        .select({
+          aduanId: pengaduanDisiplin.aduanId,
+          tanggalLapor: pengaduanDisiplin.tanggalLapor,
+          pelaporId: pengaduanDisiplin.pelaporId,
+          namaPelapor: pengaduanDisiplin.namaPelapor,
+          terlaporId: pengaduanDisiplin.terlaporId,
+          namaTerlapor: pengaduanDisiplin.namaTerlapor,
+          divisiTerlapor: pengaduanDisiplin.divisiTerlapor,
+          jenisPelanggaran: pengaduanDisiplin.jenisPelanggaran,
+          tanggalKejadian: pengaduanDisiplin.tanggalKejadian,
+          lokasiKejadian: pengaduanDisiplin.lokasiKejadian,
+          deskripsi: pengaduanDisiplin.deskripsi,
+          hasBuktiFoto: sql<boolean>`length(${pengaduanDisiplin.buktiFotoUrl}) > 0`,
+          statusInvestigasi: pengaduanDisiplin.statusInvestigasi,
+          catatanSanksi: pengaduanDisiplin.catatanSanksi,
+          diperiksaOleh: pengaduanDisiplin.diperiksaOleh,
+          waktuTindakLanjut: pengaduanDisiplin.waktuTindakLanjut,
+        })
+        .from(pengaduanDisiplin)
+        .orderBy(desc(pengaduanDisiplin.tanggalLapor))
+        .limit(pageSize)
+        .offset((page - 1) * pageSize),
+    ]);
+
+    let totalAduan = 0;
     let countPending = 0;
     let countSanksi = 0;
-
-    const list = rows.map((r) => {
-      if (
-        r.statusInvestigasi === "Menunggu Peninjauan" ||
-        r.statusInvestigasi === "Dalam Investigasi"
-      ) {
-        countPending++;
-      } else if (r.statusInvestigasi === "Sanksi Diberikan") {
-        countSanksi++;
+    for (const g of grouped) {
+      const n = Number(g.total ?? 0);
+      totalAduan += n;
+      if (g.status === "Menunggu Peninjauan" || g.status === "Dalam Investigasi") {
+        countPending += n;
+      } else if (g.status === "Sanksi Diberikan") {
+        countSanksi += n;
       }
-      return {
-        aduanId: r.aduanId,
-        tanggalLapor: r.tanggalLapor,
-        pelapor: `${r.namaPelapor} (${r.pelaporId})`,
-        terlaporId: r.terlaporId,
-        namaTerlapor: r.namaTerlapor,
-        divisiTerlapor: r.divisiTerlapor,
-        jenisPelanggaran: r.jenisPelanggaran,
-        tanggalKejadian: r.tanggalKejadian,
-        lokasiKejadian: r.lokasiKejadian,
-        deskripsi: r.deskripsi,
-        buktiFotoUrl: r.buktiFotoUrl,
-        statusInvestigasi: r.statusInvestigasi,
-        catatanSanksi: r.catatanSanksi,
-        diperiksaOleh: r.diperiksaOleh,
-        waktuTindakLanjut: r.waktuTindakLanjut,
-      };
-    });
+    }
+
+    const list = rows.map((r) => ({
+      aduanId: r.aduanId,
+      tanggalLapor: r.tanggalLapor,
+      pelapor: `${r.namaPelapor} (${r.pelaporId})`,
+      terlaporId: r.terlaporId,
+      namaTerlapor: r.namaTerlapor,
+      divisiTerlapor: r.divisiTerlapor,
+      jenisPelanggaran: r.jenisPelanggaran,
+      tanggalKejadian: r.tanggalKejadian,
+      lokasiKejadian: r.lokasiKejadian,
+      deskripsi: r.deskripsi,
+      hasBuktiFoto: Boolean(r.hasBuktiFoto),
+      statusInvestigasi: r.statusInvestigasi,
+      catatanSanksi: r.catatanSanksi,
+      diperiksaOleh: r.diperiksaOleh,
+      waktuTindakLanjut: r.waktuTindakLanjut,
+    }));
 
     return NextResponse.json({
       success: true,
-      summary: { totalAduan: list.length, countPending, countSanksi },
+      pagination: {
+        page,
+        pageSize,
+        total: totalAduan,
+        totalPages: Math.max(1, Math.ceil(totalAduan / pageSize)),
+      },
+      summary: { totalAduan, countPending, countSanksi },
       list,
     });
   } catch (err: unknown) {
@@ -83,7 +124,8 @@ export async function POST(req: Request) {
     const existing = await db
       .select({ aduanId: pengaduanDisiplin.aduanId })
       .from(pengaduanDisiplin)
-      .where(eq(pengaduanDisiplin.aduanId, aduanId));
+      .where(eq(pengaduanDisiplin.aduanId, aduanId))
+      .limit(1);
 
     if (existing.length === 0) {
       return NextResponse.json({

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getDb, pengaturanSistem } from "@/db";
 import { extractTokenFromRequest, verifikasiSesiServer } from "@/lib/auth";
 import { isValidGps } from "@/lib/attendance";
+import { invalidateConfigCache } from "@/lib/config-server";
 
 async function upsertSetting(kunci: string, nilai: string, keterangan: string) {
   const db = getDb();
@@ -49,6 +50,7 @@ export async function POST(req: Request) {
       if (bgLogin !== null) {
         await upsertSetting("BackgroundLoginURL", bgLogin, "URL gambar background login kustom");
       }
+      invalidateConfigCache();
 
       return NextResponse.json({
         success: true,
@@ -96,6 +98,7 @@ export async function POST(req: Request) {
     for (const [k, v, ket] of keys) {
       await upsertSetting(k, v, ket);
     }
+    invalidateConfigCache();
 
     return NextResponse.json({
       success: true,

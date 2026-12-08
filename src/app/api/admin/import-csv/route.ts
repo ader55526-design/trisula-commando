@@ -10,6 +10,7 @@ import {
 import { extractTokenFromRequest, verifikasiSesiServer } from "@/lib/auth";
 import { csvRowsToObjects, pickField } from "@/lib/csv";
 import { getWibParts, normalisasiJamHms, normalisasiTanggalYmd } from "@/lib/attendance";
+import { invalidateConfigCache } from "@/lib/config-server";
 
 type SheetTarget =
   | "DataKaryawan"
@@ -207,6 +208,7 @@ export async function POST(req: Request) {
           });
         importedCount++;
       }
+      invalidateConfigCache();
     } else {
       return NextResponse.json({
         success: false,

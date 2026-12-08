@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { eq } from "drizzle-orm";
+import { and, count, desc, eq, or } from "drizzle-orm";
 import { getDb, logPresensi } from "@/db";
 import { extractTokenFromRequest, verifikasiSesiServer } from "@/lib/auth";
 import { getServerConfig } from "@/lib/config-server";
@@ -28,25 +28,70 @@ export async function GET(req: Request) {
       });
     }
 
-    const config = await getServerConfig();
+    const historyPage = Math.max(
+      1,
+      parseInt(url.searchParams.get("historyPage") || "1", 10) || 1
+    );
+    const historyPageSize = Math.min(
+      30,
+      Math.max(5, parseInt(url.searchParams.get("historyPageSize") || "10", 10) || 10)
+    );
+
     const nowObj = new Date();
     const wibNow = getWibParts(nowObj);
     const yesterdayWib = getWibParts(new Date(nowObj.getTime() - 24 * 3600000));
-    const maxShiftPerHari = config.MaxShiftPerHari || 2;
-
     const db = getDb();
-    const rows = await db
-      .select()
-      .from(logPresensi)
-      .where(eq(logPresensi.karyawanId, auth.user.id));
 
-    // Sort newest first by logId / tanggal + jamMasuk
-    rows.sort((a, b) => {
-      const keyA = `${normalisasiTanggalYmd(a.tanggal)} ${normalisasiJamHms(a.jamMasuk)} ${a.logId}`;
-      const keyB = `${normalisasiTanggalYmd(b.tanggal)} ${normalisasiJamHms(b.jamMasuk)} ${b.logId}`;
-      return keyA.localeCompare(keyB);
-    });
+    // Parallel queries excluding large base64 photo columns
+    const [config, activeDayRows, totalHistoryRows, pagedHistoryRows] = await Promise.all([
+      getServerConfig(),
+      db
+        .select({
+          logId: logPresensi.logId,
+          tanggal: logPresensi.tanggal,
+          shift: logPresensi.shift,
+          jamMasuk: logPresensi.jamMasuk,
+          statusMasuk: logPresensi.statusMasuk,
+          jamPulang: logPresensi.jamPulang,
+          statusPulang: logPresensi.statusPulang,
+          totalJamKerja: logPresensi.totalJamKerja,
+          statusApprovalPulang: logPresensi.statusApprovalPulang,
+        })
+        .from(logPresensi)
+        .where(
+          and(
+            eq(logPresensi.karyawanId, auth.user.id),
+            or(
+              eq(logPresensi.tanggal, wibNow.todayStr),
+              eq(logPresensi.tanggal, yesterdayWib.todayStr)
+            )
+          )
+        )
+        .orderBy(desc(logPresensi.tanggal), desc(logPresensi.jamMasuk)),
+      db
+        .select({ total: count() })
+        .from(logPresensi)
+        .where(eq(logPresensi.karyawanId, auth.user.id)),
+      db
+        .select({
+          logId: logPresensi.logId,
+          tanggal: logPresensi.tanggal,
+          shift: logPresensi.shift,
+          jamMasuk: logPresensi.jamMasuk,
+          statusMasuk: logPresensi.statusMasuk,
+          jamPulang: logPresensi.jamPulang,
+          statusPulang: logPresensi.statusPulang,
+          totalJamKerja: logPresensi.totalJamKerja,
+          statusApprovalPulang: logPresensi.statusApprovalPulang,
+        })
+        .from(logPresensi)
+        .where(eq(logPresensi.karyawanId, auth.user.id))
+        .orderBy(desc(logPresensi.tanggal), desc(logPresensi.jamMasuk))
+        .limit(historyPageSize)
+        .offset((historyPage - 1) * historyPageSize),
+    ]);
 
+    const maxShiftPerHari = config.MaxShiftPerHari || 2;
     interface SesiItem {
       logId: string;
       tanggal: string;
@@ -54,10 +99,8 @@ export async function GET(req: Request) {
       jamMasuk: string;
       jamMasukEpochMs: number;
       standarMinimalMenit: number;
-      fotoMasuk: string;
       statusMasuk: string;
       jamPulang: string;
-      fotoPulang: string;
       statusPulang: string;
       totalJam: string;
       statusApprovalPulang: string;
@@ -67,69 +110,45 @@ export async function GET(req: Request) {
     const sesiHariIni: SesiItem[] = [];
     let sesiAktif: SesiItem | null = null;
     let sesiKemarinBelumPulang: SesiItem | null = null;
-    const riwayatPribadi: Array<Record<string, string>> = [];
 
-    for (let i = rows.length - 1; i >= 0; i--) {
-      const row = rows[i];
+    for (const row of activeDayRows) {
       const rowTgl = normalisasiTanggalYmd(row.tanggal);
       const jm = normalisasiJamHms(row.jamMasuk);
       const jp = normalisasiJamHms(row.jamPulang);
       const shf = String(row.shift || "Shift 1").trim();
 
       if (rowTgl === wibNow.todayStr && jm) {
-        const itemSesi: SesiItem = {
+        const item: SesiItem = {
           logId: row.logId,
           tanggal: rowTgl,
           shift: shf,
           jamMasuk: jm,
           jamMasukEpochMs: parseWaktuWibKeEpochMs(rowTgl, jm),
           standarMinimalMenit: getStandarMinimalMenitShift(shf, config),
-          fotoMasuk: row.fotoMasuk,
           statusMasuk: row.statusMasuk,
           jamPulang: jp,
-          fotoPulang: row.fotoPulang,
           statusPulang: row.statusPulang,
           totalJam: row.totalJamKerja,
           statusApprovalPulang: row.statusApprovalPulang || "",
           isLintasHari: false,
         };
-        sesiHariIni.unshift(itemSesi);
-        if (!itemSesi.jamPulang && !sesiAktif) {
-          sesiAktif = itemSesi;
-        }
-      } else if (rowTgl === yesterdayWib.todayStr && !jp && jm) {
-        if (!sesiKemarinBelumPulang) {
-          sesiKemarinBelumPulang = {
-            logId: row.logId,
-            tanggal: rowTgl,
-            shift: shf,
-            jamMasuk: jm,
-            jamMasukEpochMs: parseWaktuWibKeEpochMs(rowTgl, jm),
-            standarMinimalMenit: getStandarMinimalMenitShift(shf, config),
-            fotoMasuk: row.fotoMasuk,
-            statusMasuk: row.statusMasuk,
-            jamPulang: "",
-            fotoPulang: "",
-            statusPulang: "",
-            totalJam: "",
-            statusApprovalPulang: "",
-            isLintasHari: true,
-          };
-        }
-      }
-
-      if (riwayatPribadi.length < 25) {
-        riwayatPribadi.push({
+        sesiHariIni.push(item);
+        if (!item.jamPulang && !sesiAktif) sesiAktif = item;
+      } else if (rowTgl === yesterdayWib.todayStr && !jp && jm && !sesiKemarinBelumPulang) {
+        sesiKemarinBelumPulang = {
           logId: row.logId,
-          tanggal: rowTgl || row.tanggal,
+          tanggal: rowTgl,
           shift: shf,
-          jamMasuk: jm || row.jamMasuk,
+          jamMasuk: jm,
+          jamMasukEpochMs: parseWaktuWibKeEpochMs(rowTgl, jm),
+          standarMinimalMenit: getStandarMinimalMenitShift(shf, config),
           statusMasuk: row.statusMasuk,
-          jamPulang: jp || row.jamPulang,
-          statusPulang: row.statusPulang,
-          totalJam: row.totalJamKerja,
-          statusApprovalPulang: row.statusApprovalPulang || "",
-        });
+          jamPulang: "",
+          statusPulang: "",
+          totalJam: "",
+          statusApprovalPulang: "",
+          isLintasHari: true,
+        };
       }
     }
 
@@ -156,6 +175,19 @@ export async function GET(req: Request) {
       ? "KUOTA_PENUH"
       : "BELUM_CHECKIN";
 
+    const totalHistory = Number(totalHistoryRows[0]?.total ?? 0);
+    const riwayatPribadi = pagedHistoryRows.map((row) => ({
+      logId: row.logId,
+      tanggal: normalisasiTanggalYmd(row.tanggal) || row.tanggal,
+      shift: String(row.shift || "Shift 1").trim(),
+      jamMasuk: normalisasiJamHms(row.jamMasuk) || row.jamMasuk,
+      statusMasuk: row.statusMasuk,
+      jamPulang: normalisasiJamHms(row.jamPulang) || row.jamPulang,
+      statusPulang: row.statusPulang,
+      totalJam: row.totalJamKerja,
+      statusApprovalPulang: row.statusApprovalPulang || "",
+    }));
+
     return NextResponse.json({
       success: true,
       config,
@@ -166,12 +198,17 @@ export async function GET(req: Request) {
       checkInStatus,
       sesiHariIni,
       sesiAktif,
-      presensiHariIni:
-        sesiAktif || (sesiHariIni.length > 0 ? sesiHariIni[sesiHariIni.length - 1] : null),
+      presensiHariIni: sesiAktif || (sesiHariIni.length > 0 ? sesiHariIni[0] : null),
       canMasuk,
       canPulang,
       totalSesiHariIni: sesiHariIni.length,
       maxShiftPerHari,
+      historyPagination: {
+        page: historyPage,
+        pageSize: historyPageSize,
+        total: totalHistory,
+        totalPages: Math.max(1, Math.ceil(totalHistory / historyPageSize)),
+      },
       riwayatPribadi,
     });
   } catch (err: unknown) {

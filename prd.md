@@ -259,13 +259,14 @@ Menyimpan konfigurasi parameter operasional (dapat diubah Admin kapan saja).
 ## ZONA BAWAH: MASTER CONTEXT & LOGIKA SISTEM TERKINI (LIVING CONTEXT)
 ## ==============================================================================
 
-- **Status Arsitektur Aktif:** Google Apps Script Web App (GAS) + Google Sheets (Multi-Tab) + Google Drive Storage.
-- **Nama Tab Database Aktif:**
-  1. `DataKaryawan`
-  2. `LogPresensi`
-  3. `PengajuanIzin`
-  4. `PengaduanDisiplin`
-  5. `PengaturanSistem`
+- **Status Arsitektur Aktif:** Next.js 16.5 (App Router, Turbopack, Vercel Serverless Region `sin1`) + Neon PostgreSQL (`sin1` Singapore) + Drizzle ORM + Base64 Lazy Media Endpoint (`/api/media`). Arsip GAS v2.9 tersimpan di `gas-backup/`.
+- **Nama Tabel Database Aktif (PostgreSQL):**
+  1. `data_karyawan`
+  2. `log_presensi`
+  3. `pengajuan_izin`
+  4. `pengaduan_disiplin`
+  5. `pengaturan_sistem`
+  6. `session_tokens`
 - **Konfigurasi Shift Berjalan:**
   * Shift 1: 06:30 - 14:30 WIB
   * Shift 2: 14:30 - 22:30 WIB
@@ -315,4 +316,10 @@ Menyimpan konfigurasi parameter operasional (dapat diubah Admin kapan saja).
     2. Pembuatan database **Neon PostgreSQL (`trisula-commando-db`)** di region Singapore (`sin1`) terhubung langsung ke Vercel (`DATABASE_URL`), dengan skema Drizzle ORM (`src/db/schema.ts`): `data_karyawan`, `log_presensi`, `pengajuan_izin`, `pengaduan_disiplin`, `pengaturan_sistem`, dan `session_tokens` + auto-seed idempoten (`src/db/seed.ts`).
     3. Konversi seluruh logika backend (`src/lib/attendance.ts`, `src/lib/auth.ts`, `src/app/api/**`) dan antarmuka Tactical Sci-Fi HUD React/Tailwind (`src/components/**`) termasuk 4 warna durasi kerja, persetujuan pengawas pulang darurat, multi-shift 24/7, geofencing, dan kamera selfie.
     4. Penambahan modul **Import CSV Google Sheets** (`/api/admin/import-csv` & `src/lib/csv.ts`) di tab **Pengaturan & Import CSV** Cockpit Admin untuk memigrasi data dari 5 tab Google Sheets langsung ke Neon PostgreSQL (upsert non-destruktif).
+  * 08/12/2026: Rilis v3.1 — Optimasi Performa Menyeluruh (Co-location `sin1`, DB Indexing, Pagination SQL, Lazy Media & Multi-Layer Cache):
+    1. **Vercel Region Co-Location (`sin1` Singapore):** Konfigurasi `vercel.json` dan proyek Vercel (`functionDefaultRegions: ["sin1"]`) agar serverless function berjalan satu region dengan Neon DB `trisula-commando-db` (`sin1`), memangkas latency jaringan lintas samudra.
+    2. **Database Indexing Neon PostgreSQL (`src/db/schema.ts`):** Penambahan B-tree indexes pada kolom query panas (`idx_log_presensi_tanggal`, `idx_log_presensi_karyawan_tgl`, `idx_log_presensi_approval`, `idx_pengajuan_izin_status`, `idx_pengajuan_izin_dates`, `idx_pengaduan_status`, `idx_session_expires`).
+    3. **Lazy Loading Media On-Demand (`src/app/api/media/route.ts`):** Menghapus pengiriman payload string Base64 besar dari endpoint list/tabel (`dashboard`, `rekap`, `pengaduan`, `personel/init`), digantikan flag boolean ringan (`hasFotoMasuk`, `hasFotoPulang`, `hasLampiran`, `hasBuktiFoto`) dan pengambilan gambar on-demand saat modal preview dibuka dengan `Cache-Control: private, max-age=3600` serta cache browser `Map`.
+    4. **SQL Pagination, Search & Grouping Server-Side:** Seluruh endpoint daftar (`/api/admin/dashboard`, `/api/admin/rekap`, `/api/admin/karyawan`, `/api/admin/pengaduan`, `/api/personel/init`) kini memakai query SQL `WHERE`, `GROUP BY`, `COUNT`, `LIMIT/OFFSET` (plus opsi `exportAll=1` untuk ekspor CSV rekap) dan komponen UI `PaginationBar.tsx` + debounce pencarian 300ms + `SkeletonRows`.
+    5. **Multi-Layer Caching & Code Splitting:** Cache in-memory server TTL 30 detik (`src/lib/auth.ts` dengan `INNER JOIN` tunggal dan `invalidateUserSessionCache`) & TTL 60 detik (`src/lib/config-server.ts` dengan `invalidateConfigCache`), client SWR `Map` cache di `AdminView.tsx`, serta pemisahan bundle via `next/dynamic` di `TrisulaApp.tsx` untuk `PersonelView` dan `AdminView`.
 

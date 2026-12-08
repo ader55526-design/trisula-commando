@@ -1,7 +1,6 @@
 import crypto from "crypto";
 import { eq, lt } from "drizzle-orm";
 import { getDb, dataKaryawan, sessionTokens } from "@/db";
-import { ensureDatabaseSeeded } from "@/db/seed";
 
 export interface AuthenticatedUser {
   id: string;
@@ -12,21 +11,33 @@ export interface AuthenticatedUser {
   role: "Admin" | "Karyawan";
 }
 
+// Short-lived in-memory cache per warm serverless instance (avoids 2 extra DB round-trips per tab/page click)
+const sessionCache = new Map<string, { user: AuthenticatedUser; expiresAt: number; cacheUntil: number }>();
+
 export function isStatusAktif(rawStatus: string | null | undefined): boolean {
   const stLow = String(rawStatus || "").trim().toLowerCase();
   if (!stLow) return true;
   return stLow === "aktif" || stLow === "active" || stLow === "on" || stLow === "enabled";
 }
 
+export function invalidateUserSessionCache(userId?: string) {
+  if (!userId) {
+    sessionCache.clear();
+    return;
+  }
+  for (const [k, v] of sessionCache.entries()) {
+    if (v.user.id === userId) sessionCache.delete(k);
+  }
+}
+
 export async function buatSesiServer(user: AuthenticatedUser): Promise<string> {
-  await ensureDatabaseSeeded();
   const db = getDb();
   const token = `${crypto.randomUUID()}-${Date.now()}`;
   const nowMs = Date.now();
   const expiresAt = nowMs + 24 * 60 * 60 * 1000;
 
-  // Opportunistic prune of expired sessions
-  await db.delete(sessionTokens).where(lt(sessionTokens.expiresAt, nowMs)).catch(() => {});
+  // Fire-and-forget cleanup of expired tokens without blocking login
+  void db.delete(sessionTokens).where(lt(sessionTokens.expiresAt, nowMs)).catch(() => {});
 
   await db.insert(sessionTokens).values({
     token,
@@ -35,12 +46,19 @@ export async function buatSesiServer(user: AuthenticatedUser): Promise<string> {
     expiresAt,
   });
 
+  sessionCache.set(token, {
+    user,
+    expiresAt,
+    cacheUntil: nowMs + 30_000,
+  });
+
   return token;
 }
 
 export async function hapusSesiServer(token: string | null | undefined): Promise<void> {
   const t = String(token || "").trim();
   if (!t) return;
+  sessionCache.delete(t);
   const db = getDb();
   await db.delete(sessionTokens).where(eq(sessionTokens.token, t)).catch(() => {});
 }
@@ -76,18 +94,49 @@ export async function verifikasiSesiServer(
     };
   }
 
-  await ensureDatabaseSeeded();
+  const nowMs = Date.now();
+  const cached = sessionCache.get(cleanToken);
+  if (cached && cached.cacheUntil > nowMs && cached.expiresAt > nowMs) {
+    if (claimedUserId && String(claimedUserId).trim() !== cached.user.id) {
+      return {
+        valid: false,
+        authExpired: false,
+        message: "Identitas pengguna tidak sesuai dengan sesi autentikasi server!",
+      };
+    }
+    if (wajibAdmin && cached.user.role !== "Admin") {
+      return {
+        valid: false,
+        authExpired: false,
+        message: "Akses ditolak! Fitur ini hanya diizinkan untuk Admin / Pengawas.",
+      };
+    }
+    return { valid: true, user: cached.user };
+  }
+
+  // Single JOIN query instead of 4 sequential queries
   const db = getDb();
-  const sessRows = await db
-    .select()
+  const joined = await db
+    .select({
+      expiresAt: sessionTokens.expiresAt,
+      id: dataKaryawan.id,
+      nama: dataKaryawan.nama,
+      divisi: dataKaryawan.divisi,
+      jabatan: dataKaryawan.jabatan,
+      noWhatsapp: dataKaryawan.noWhatsapp,
+      role: dataKaryawan.role,
+      status: dataKaryawan.status,
+    })
     .from(sessionTokens)
+    .innerJoin(dataKaryawan, eq(sessionTokens.userId, dataKaryawan.id))
     .where(eq(sessionTokens.token, cleanToken))
     .limit(1);
 
-  const sess = sessRows[0];
-  if (!sess || sess.expiresAt < Date.now()) {
-    if (sess) {
-      await db.delete(sessionTokens).where(eq(sessionTokens.token, cleanToken)).catch(() => {});
+  const row = joined[0];
+  if (!row || row.expiresAt < nowMs) {
+    sessionCache.delete(cleanToken);
+    if (row) {
+      void db.delete(sessionTokens).where(eq(sessionTokens.token, cleanToken)).catch(() => {});
     }
     return {
       valid: false,
@@ -96,7 +145,7 @@ export async function verifikasiSesiServer(
     };
   }
 
-  if (claimedUserId && String(claimedUserId).trim() !== sess.userId) {
+  if (claimedUserId && String(claimedUserId).trim() !== row.id) {
     return {
       valid: false,
       authExpired: false,
@@ -104,22 +153,8 @@ export async function verifikasiSesiServer(
     };
   }
 
-  const userRows = await db
-    .select()
-    .from(dataKaryawan)
-    .where(eq(dataKaryawan.id, sess.userId))
-    .limit(1);
-
-  const row = userRows[0];
-  if (!row) {
-    return {
-      valid: false,
-      authExpired: true,
-      message: "Akun tidak lagi terdaftar di database. Silakan login ulang.",
-    };
-  }
-
   if (!isStatusAktif(row.status)) {
+    sessionCache.delete(cleanToken);
     return {
       valid: false,
       authExpired: true,
@@ -130,6 +165,21 @@ export async function verifikasiSesiServer(
   const realRole: "Admin" | "Karyawan" =
     String(row.role || "").trim().toLowerCase() === "admin" ? "Admin" : "Karyawan";
 
+  const user: AuthenticatedUser = {
+    id: row.id,
+    nama: row.nama,
+    divisi: row.divisi,
+    jabatan: row.jabatan,
+    noWhatsApp: row.noWhatsapp,
+    role: realRole,
+  };
+
+  sessionCache.set(cleanToken, {
+    user,
+    expiresAt: row.expiresAt,
+    cacheUntil: nowMs + 30_000,
+  });
+
   if (wajibAdmin && realRole !== "Admin") {
     return {
       valid: false,
@@ -138,15 +188,5 @@ export async function verifikasiSesiServer(
     };
   }
 
-  return {
-    valid: true,
-    user: {
-      id: row.id,
-      nama: row.nama,
-      divisi: row.divisi,
-      jabatan: row.jabatan,
-      noWhatsApp: row.noWhatsapp,
-      role: realRole,
-    },
-  };
+  return { valid: true, user };
 }

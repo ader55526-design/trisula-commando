@@ -1,12 +1,38 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { LogOut, X } from "lucide-react";
 import type { SystemConfig, ToastMessage, UserProfile } from "./types";
 import { getWibPartsClient } from "./client-time";
 import LoginView from "./LoginView";
-import PersonelView from "./PersonelView";
-import AdminView from "./AdminView";
+
+const PersonelView = dynamic(() => import("./PersonelView"), {
+  loading: () => (
+    <div className="max-w-5xl mx-auto w-full p-6">
+      <div className="hud-card p-6 animate-pulse space-y-4">
+        <div className="h-6 bg-white/10 rounded w-1/3" />
+        <div className="h-32 bg-white/5 rounded" />
+      </div>
+    </div>
+  ),
+});
+
+const AdminView = dynamic(() => import("./AdminView"), {
+  loading: () => (
+    <div className="max-w-7xl mx-auto w-full p-6">
+      <div className="hud-card p-6 animate-pulse space-y-4">
+        <div className="grid grid-cols-4 gap-3">
+          <div className="h-20 bg-white/10 rounded" />
+          <div className="h-20 bg-white/10 rounded" />
+          <div className="h-20 bg-white/10 rounded" />
+          <div className="h-20 bg-white/10 rounded" />
+        </div>
+        <div className="h-64 bg-white/5 rounded" />
+      </div>
+    </div>
+  ),
+});
 
 const DEFAULT_CONFIG: SystemConfig = {
   NamaInstansi: "TRISULA COMMANDO TACTICAL SQUAD",
@@ -35,7 +61,14 @@ export default function TrisulaApp() {
   const [serverOffsetMs, setServerOffsetMs] = useState(0);
   const [clockText, setClockText] = useState("--:--:-- WIB");
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
-  const [modalMedia, setModalMedia] = useState<{ url: string; title: string } | null>(null);
+  const [modalMedia, setModalMedia] = useState<{
+    url: string;
+    title: string;
+    loading?: boolean;
+  } | null>(null);
+
+  // Client-side memory cache for lazy-loaded photos so re-opening is instant (0ms)
+  const mediaCacheRef = useRef<Map<string, string>>(new Map());
 
   const showToast = useCallback(
     (text: string, type: ToastMessage["type"] = "info") => {
@@ -48,7 +81,6 @@ export default function TrisulaApp() {
     []
   );
 
-  // Restore saved session & fetch public config from Neon on load
   useEffect(() => {
     try {
       const saved = localStorage.getItem("trisula_user_v3");
@@ -74,7 +106,6 @@ export default function TrisulaApp() {
       .catch(() => {});
   }, []);
 
-  // Live WIB Clock
   useEffect(() => {
     const updateClock = () => {
       const wib = getWibPartsClient(serverOffsetMs);
@@ -95,6 +126,7 @@ export default function TrisulaApp() {
     async (expiredMsg?: string) => {
       const token = user?.sessionToken;
       localStorage.removeItem("trisula_user_v3");
+      mediaCacheRef.current.clear();
       setUser(null);
       if (token) {
         fetch("/api/auth/logout", {
@@ -112,6 +144,48 @@ export default function TrisulaApp() {
     if (serverNowMs > 0) setServerOffsetMs(serverNowMs - Date.now());
   }, []);
 
+  // Lazy-load media only when user clicks preview, cached in browser RAM
+  const handlePreviewLazyMedia = useCallback(
+    async (
+      type: "presensi_masuk" | "presensi_pulang" | "izin" | "aduan",
+      id: string,
+      title: string
+    ) => {
+      if (!user) return;
+      const cacheKey = `${type}:${id}`;
+      const hit = mediaCacheRef.current.get(cacheKey);
+      if (hit) {
+        setModalMedia({ url: hit, title, loading: false });
+        return;
+      }
+
+      setModalMedia({ url: "", title, loading: true });
+      try {
+        const res = await fetch(
+          `/api/media?type=${encodeURIComponent(type)}&id=${encodeURIComponent(id)}`,
+          { headers: { Authorization: `Bearer ${user.sessionToken}` } }
+        );
+        const data = await res.json();
+        if (data.authExpired) {
+          setModalMedia(null);
+          handleLogout(data.message);
+          return;
+        }
+        if (data.success && data.url) {
+          mediaCacheRef.current.set(cacheKey, data.url);
+          setModalMedia({ url: data.url, title, loading: false });
+        } else {
+          setModalMedia(null);
+          showToast(data.message || "Foto/lampiran tidak ditemukan.", "warning");
+        }
+      } catch {
+        setModalMedia(null);
+        showToast("Gagal memuat foto dari server.", "error");
+      }
+    },
+    [user, handleLogout, showToast]
+  );
+
   return (
     <div className="min-h-screen flex flex-col">
       {/* Top Navbar */}
@@ -128,7 +202,7 @@ export default function TrisulaApp() {
                 TRISULA <span className="text-[#ff2a44]">COMMANDO</span>
               </div>
               <div className="font-mono-hud text-[10px] text-slate-400">
-                TACTICAL PERSONNEL SYSTEM // NEON v3.0
+                TACTICAL PERSONNEL SYSTEM // NEON v3.1 TURBO
               </div>
             </div>
           </div>
@@ -170,7 +244,7 @@ export default function TrisulaApp() {
             config={config}
             onConfigUpdate={(c) => setConfig((prev) => ({ ...prev, ...c }))}
             onAuthExpired={(msg) => handleLogout(msg)}
-            onPreviewMedia={(url, title) => setModalMedia({ url, title })}
+            onPreviewLazyMedia={handlePreviewLazyMedia}
             showToast={showToast}
           />
         ) : (
@@ -206,7 +280,7 @@ export default function TrisulaApp() {
         ))}
       </div>
 
-      {/* Media Preview Modal */}
+      {/* Lazy Media Preview Modal */}
       {modalMedia && (
         <div
           className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
@@ -226,11 +300,20 @@ export default function TrisulaApp() {
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <img
-              src={modalMedia.url}
-              alt={modalMedia.title}
-              className="w-full max-h-[70vh] object-contain rounded bg-black"
-            />
+            {modalMedia.loading ? (
+              <div className="h-64 flex flex-col items-center justify-center bg-black/50 rounded space-y-2">
+                <div className="w-8 h-8 border-2 border-[#ff2a44] border-t-transparent rounded-full animate-spin" />
+                <span className="font-mono-hud text-xs text-slate-300">
+                  Memuat foto secara lazy loading...
+                </span>
+              </div>
+            ) : (
+              <img
+                src={modalMedia.url}
+                alt={modalMedia.title}
+                className="w-full max-h-[70vh] object-contain rounded bg-black"
+              />
+            )}
           </div>
         </div>
       )}

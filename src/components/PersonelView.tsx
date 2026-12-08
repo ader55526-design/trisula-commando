@@ -13,7 +13,14 @@ import {
   CheckCircle2,
   Clock,
 } from "lucide-react";
-import type { ActiveSession, PersonalHistoryItem, SystemConfig, UserProfile } from "./types";
+import type {
+  ActiveSession,
+  PaginationMeta,
+  PersonalHistoryItem,
+  SystemConfig,
+  UserProfile,
+} from "./types";
+import PaginationBar from "./PaginationBar";
 import {
   compressImageFile,
   formatDurasiLengkapClient,
@@ -58,6 +65,9 @@ export default function PersonelView({
   const [totalSesiHariIni, setTotalSesiHariIni] = useState(0);
   const [maxShiftPerHari, setMaxShiftPerHari] = useState(2);
   const [riwayat, setRiwayat] = useState<PersonalHistoryItem[]>([]);
+  const [historyPagination, setHistoryPagination] = useState<PaginationMeta | undefined>(
+    undefined
+  );
 
   // Tick every 20s for real-time work duration updates
   const [tick, setTick] = useState(0);
@@ -133,14 +143,16 @@ export default function PersonelView({
   }, [showToast]);
 
   const fetchInitialData = useCallback(
-    async (silent = false) => {
+    async (silent = false, historyPage = 1) => {
       if (!silent) {
         setLoadState("loading");
         setLoadError("");
       }
       try {
         const res = await fetch(
-          `/api/personel/init?userId=${encodeURIComponent(user.id)}`,
+          `/api/personel/init?userId=${encodeURIComponent(
+            user.id
+          )}&historyPage=${historyPage}&historyPageSize=10`,
           {
             headers: {
               Authorization: `Bearer ${user.sessionToken}`,
@@ -166,6 +178,7 @@ export default function PersonelView({
         setTotalSesiHariIni(data.totalSesiHariIni || 0);
         setMaxShiftPerHari(data.maxShiftPerHari || 2);
         setRiwayat(data.riwayatPribadi || []);
+        setHistoryPagination(data.historyPagination);
 
         if (data.sesiAktif) {
           setShift(data.sesiAktif.shift || "Shift 1");
@@ -1159,6 +1172,11 @@ export default function PersonelView({
               )}
             </tbody>
           </table>
+          <PaginationBar
+            pagination={historyPagination}
+            loading={loadState === "loading"}
+            onPageChange={(nextPage) => fetchInitialData(true, nextPage)}
+          />
         </div>
       )}
     </div>

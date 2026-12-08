@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
   Calendar,
@@ -10,19 +10,25 @@ import {
   MapPin,
   Printer,
   RefreshCw,
+  Search,
   ShieldAlert,
   Upload,
   Users,
 } from "lucide-react";
-import type { AdminDashboardData, SystemConfig, UserProfile } from "./types";
+import type { AdminDashboardData, PaginationMeta, SystemConfig, UserProfile } from "./types";
 import { getWibPartsClient } from "./client-time";
+import PaginationBar from "./PaginationBar";
 
 interface AdminViewProps {
   user: UserProfile;
   config: SystemConfig;
   onConfigUpdate: (cfg: SystemConfig) => void;
   onAuthExpired: (msg?: string) => void;
-  onPreviewMedia: (url: string, title: string) => void;
+  onPreviewLazyMedia: (
+    type: "presensi_masuk" | "presensi_pulang" | "izin" | "aduan",
+    id: string,
+    title: string
+  ) => void;
   showToast: (text: string, type?: "success" | "error" | "info" | "warning") => void;
 }
 
@@ -36,7 +42,7 @@ interface PengaduanItem {
   tanggalKejadian: string;
   lokasiKejadian: string;
   deskripsi: string;
-  buktiFotoUrl: string;
+  hasBuktiFoto: boolean;
   statusInvestigasi: string;
   catatanSanksi: string;
 }
@@ -64,12 +70,28 @@ interface RekapItem {
   statusApprovalPulang: string;
 }
 
+function SkeletonRows({ cols, rows = 4 }: { cols: number; rows?: number }) {
+  return (
+    <>
+      {Array.from({ length: rows }).map((_, r) => (
+        <tr key={`sk-${r}`} className="border-b border-white/5 animate-pulse">
+          {Array.from({ length: cols }).map((__, c) => (
+            <td key={`sk-${r}-${c}`} className="py-3 pr-3">
+              <div className="h-3.5 bg-white/10 rounded w-4/5" />
+            </td>
+          ))}
+        </tr>
+      ))}
+    </>
+  );
+}
+
 export default function AdminView({
   user,
   config,
   onConfigUpdate,
   onAuthExpired,
-  onPreviewMedia,
+  onPreviewLazyMedia,
   showToast,
 }: AdminViewProps) {
   const [tab, setTab] = useState<
@@ -81,8 +103,30 @@ export default function AdminView({
   const [calYear, setCalYear] = useState(() => parseInt(todayWib.slice(0, 4), 10));
   const [calMonth, setCalMonth] = useState(() => parseInt(todayWib.slice(5, 7), 10) - 1);
 
+  // SWR In-Memory Caches for instant 0ms tab/page switching
+  const dashCacheRef = useRef<Map<string, AdminDashboardData>>(new Map());
+  const aduanCacheRef = useRef<Map<string, { list: PengaduanItem[]; pagination?: PaginationMeta }>>(
+    new Map()
+  );
+  const karyawanCacheRef = useRef<Map<string, { list: KaryawanItem[]; pagination?: PaginationMeta }>>(
+    new Map()
+  );
+  const rekapCacheRef = useRef<
+    Map<
+      string,
+      {
+        list: RekapItem[];
+        pagination?: PaginationMeta;
+        summary: { totalHadir: number; totalTerlambat: number; persentaseKetepatan: string };
+      }
+    >
+  >(new Map());
+
   const [dash, setDash] = useState<AdminDashboardData | null>(null);
   const [loadingDash, setLoadingDash] = useState(false);
+  const [dashPage, setDashPage] = useState(1);
+  const [dashSearch, setDashSearch] = useState("");
+  const [debouncedDashSearch, setDebouncedDashSearch] = useState("");
 
   // Settings form state
   const [cfgLat, setCfgLat] = useState(String(config.LokasiKantorLat));
@@ -113,13 +157,20 @@ export default function AdminView({
 
   // Disiplin State
   const [aduanList, setAduanList] = useState<PengaduanItem[]>([]);
+  const [aduanPagination, setAduanPagination] = useState<PaginationMeta | undefined>(undefined);
+  const [aduanPage, setAduanPage] = useState(1);
+  const [loadingAduan, setLoadingAduan] = useState(false);
 
   // Rekap State
   const [filterTglAwal, setFilterTglAwal] = useState(todayWib.slice(0, 8) + "01");
   const [filterTglAkhir, setFilterTglAkhir] = useState(todayWib);
   const [filterDivisi, setFilterDivisi] = useState("SEMUA");
   const [filterStatus, setFilterStatus] = useState("SEMUA");
+  const [rekapSearch, setRekapSearch] = useState("");
+  const [rekapPage, setRekapPage] = useState(1);
+  const [rekapPagination, setRekapPagination] = useState<PaginationMeta | undefined>(undefined);
   const [rekapList, setRekapList] = useState<RekapItem[]>([]);
+  const [loadingRekap, setLoadingRekap] = useState(false);
   const [rekapSummary, setRekapSummary] = useState({
     totalHadir: 0,
     totalTerlambat: 0,
@@ -128,12 +179,34 @@ export default function AdminView({
 
   // Personel State
   const [karyawanList, setKaryawanList] = useState<KaryawanItem[]>([]);
+  const [karyawanPagination, setKaryawanPagination] = useState<PaginationMeta | undefined>(undefined);
+  const [karyawanPage, setKaryawanPage] = useState(1);
+  const [karyawanSearch, setKaryawanSearch] = useState("");
+  const [debouncedKaryawanSearch, setDebouncedKaryawanSearch] = useState("");
+  const [loadingKaryawan, setLoadingKaryawan] = useState(false);
   const [newNama, setNewNama] = useState("");
   const [newDivisi, setNewDivisi] = useState("Pengamanan");
   const [newJabatan, setNewJabatan] = useState("Anggota");
   const [newWa, setNewWa] = useState("");
   const [newRole, setNewRole] = useState("Karyawan");
   const [newPin, setNewPin] = useState("123456");
+
+  // Debounce search inputs (300ms)
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDashPage(1);
+      setDebouncedDashSearch(dashSearch);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [dashSearch]);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setKaryawanPage(1);
+      setDebouncedKaryawanSearch(karyawanSearch);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [karyawanSearch]);
 
   const authHeaders = useCallback(
     () => ({
@@ -144,17 +217,36 @@ export default function AdminView({
   );
 
   const loadDashboard = useCallback(
-    async (dateOverride?: string) => {
-      const target = dateOverride || selectedDate;
-      setLoadingDash(true);
+    async (dateOverride?: string, pageOverride?: number, bypassCache = false) => {
+      const targetDate = dateOverride || selectedDate;
+      const targetPage = pageOverride || dashPage;
+      const cacheKey = `${targetDate}:${targetPage}:${debouncedDashSearch}`;
+
+      if (!bypassCache) {
+        const cached = dashCacheRef.current.get(cacheKey);
+        if (cached) {
+          setDash(cached);
+        } else {
+          setLoadingDash(true);
+        }
+      } else {
+        setLoadingDash(true);
+      }
+
       try {
-        const res = await fetch(
-          `/api/admin/dashboard?date=${encodeURIComponent(target)}`,
-          { headers: { Authorization: `Bearer ${user.sessionToken}` } }
-        );
+        const qs = new URLSearchParams({
+          date: targetDate,
+          page: String(targetPage),
+          pageSize: "15",
+          search: debouncedDashSearch,
+        });
+        const res = await fetch(`/api/admin/dashboard?${qs.toString()}`, {
+          headers: { Authorization: `Bearer ${user.sessionToken}` },
+        });
         const data = await res.json();
         if (data.authExpired) return onAuthExpired(data.message);
         if (data.success) {
+          dashCacheRef.current.set(cacheKey, data);
           setDash(data);
           if (data.config) {
             onConfigUpdate(data.config);
@@ -183,76 +275,158 @@ export default function AdminView({
         setLoadingDash(false);
       }
     },
-    [selectedDate, user.sessionToken, onAuthExpired, onConfigUpdate, showToast]
+    [selectedDate, dashPage, debouncedDashSearch, user.sessionToken, onAuthExpired, onConfigUpdate, showToast]
   );
 
-  const loadPengaduan = useCallback(async () => {
-    try {
-      const res = await fetch("/api/admin/pengaduan", {
-        headers: { Authorization: `Bearer ${user.sessionToken}` },
-      });
-      const data = await res.json();
-      if (data.authExpired) return onAuthExpired(data.message);
-      if (data.success) setAduanList(data.list || []);
-    } catch {
-      showToast("Gagal memuat pengaduan.", "error");
-    }
-  }, [user.sessionToken, onAuthExpired, showToast]);
-
-  const loadKaryawan = useCallback(async () => {
-    try {
-      const res = await fetch("/api/admin/karyawan", {
-        headers: { Authorization: `Bearer ${user.sessionToken}` },
-      });
-      const data = await res.json();
-      if (data.authExpired) return onAuthExpired(data.message);
-      if (data.success) setKaryawanList(data.list || []);
-    } catch {
-      showToast("Gagal memuat daftar personel.", "error");
-    }
-  }, [user.sessionToken, onAuthExpired, showToast]);
-
-  const loadRekap = useCallback(async () => {
-    try {
-      const qs = new URLSearchParams({
-        tglAwal: filterTglAwal,
-        tglAkhir: filterTglAkhir,
-        divisi: filterDivisi,
-        status: filterStatus,
-      });
-      const res = await fetch(`/api/admin/rekap?${qs.toString()}`, {
-        headers: { Authorization: `Bearer ${user.sessionToken}` },
-      });
-      const data = await res.json();
-      if (data.authExpired) return onAuthExpired(data.message);
-      if (data.success) {
-        setRekapList(data.list || []);
-        setRekapSummary(
-          data.summary || { totalHadir: 0, totalTerlambat: 0, persentaseKetepatan: "0%" }
-        );
+  const loadPengaduan = useCallback(
+    async (pageOverride?: number, bypassCache = false) => {
+      const targetPage = pageOverride || aduanPage;
+      const cacheKey = `aduan:${targetPage}`;
+      const cached = !bypassCache ? aduanCacheRef.current.get(cacheKey) : undefined;
+      if (cached) {
+        setAduanList(cached.list);
+        setAduanPagination(cached.pagination);
+      } else {
+        setLoadingAduan(true);
       }
-    } catch {
-      showToast("Gagal memuat rekapitulasi.", "error");
-    }
-  }, [
-    filterTglAwal,
-    filterTglAkhir,
-    filterDivisi,
-    filterStatus,
-    user.sessionToken,
-    onAuthExpired,
-    showToast,
-  ]);
+
+      try {
+        const res = await fetch(`/api/admin/pengaduan?page=${targetPage}&pageSize=15`, {
+          headers: { Authorization: `Bearer ${user.sessionToken}` },
+        });
+        const data = await res.json();
+        if (data.authExpired) return onAuthExpired(data.message);
+        if (data.success) {
+          aduanCacheRef.current.set(cacheKey, { list: data.list || [], pagination: data.pagination });
+          setAduanList(data.list || []);
+          setAduanPagination(data.pagination);
+        }
+      } catch {
+        showToast("Gagal memuat pengaduan.", "error");
+      } finally {
+        setLoadingAduan(false);
+      }
+    },
+    [aduanPage, user.sessionToken, onAuthExpired, showToast]
+  );
+
+  const loadKaryawan = useCallback(
+    async (pageOverride?: number, bypassCache = false) => {
+      const targetPage = pageOverride || karyawanPage;
+      const cacheKey = `kar:${targetPage}:${debouncedKaryawanSearch}`;
+      const cached = !bypassCache ? karyawanCacheRef.current.get(cacheKey) : undefined;
+      if (cached) {
+        setKaryawanList(cached.list);
+        setKaryawanPagination(cached.pagination);
+      } else {
+        setLoadingKaryawan(true);
+      }
+
+      try {
+        const qs = new URLSearchParams({
+          page: String(targetPage),
+          pageSize: "20",
+          search: debouncedKaryawanSearch,
+        });
+        const res = await fetch(`/api/admin/karyawan?${qs.toString()}`, {
+          headers: { Authorization: `Bearer ${user.sessionToken}` },
+        });
+        const data = await res.json();
+        if (data.authExpired) return onAuthExpired(data.message);
+        if (data.success) {
+          karyawanCacheRef.current.set(cacheKey, {
+            list: data.list || [],
+            pagination: data.pagination,
+          });
+          setKaryawanList(data.list || []);
+          setKaryawanPagination(data.pagination);
+        }
+      } catch {
+        showToast("Gagal memuat daftar personel.", "error");
+      } finally {
+        setLoadingKaryawan(false);
+      }
+    },
+    [karyawanPage, debouncedKaryawanSearch, user.sessionToken, onAuthExpired, showToast]
+  );
+
+  const loadRekap = useCallback(
+    async (pageOverride?: number, bypassCache = false) => {
+      const targetPage = pageOverride || rekapPage;
+      const cacheKey = `${filterTglAwal}:${filterTglAkhir}:${filterDivisi}:${filterStatus}:${rekapSearch}:${targetPage}`;
+      const cached = !bypassCache ? rekapCacheRef.current.get(cacheKey) : undefined;
+      if (cached) {
+        setRekapList(cached.list);
+        setRekapPagination(cached.pagination);
+        setRekapSummary(cached.summary);
+      } else {
+        setLoadingRekap(true);
+      }
+
+      try {
+        const qs = new URLSearchParams({
+          tglAwal: filterTglAwal,
+          tglAkhir: filterTglAkhir,
+          divisi: filterDivisi,
+          status: filterStatus,
+          search: rekapSearch,
+          page: String(targetPage),
+          pageSize: "20",
+        });
+        const res = await fetch(`/api/admin/rekap?${qs.toString()}`, {
+          headers: { Authorization: `Bearer ${user.sessionToken}` },
+        });
+        const data = await res.json();
+        if (data.authExpired) return onAuthExpired(data.message);
+        if (data.success) {
+          const sum = data.summary || {
+            totalHadir: 0,
+            totalTerlambat: 0,
+            persentaseKetepatan: "0%",
+          };
+          rekapCacheRef.current.set(cacheKey, {
+            list: data.list || [],
+            pagination: data.pagination,
+            summary: sum,
+          });
+          setRekapList(data.list || []);
+          setRekapPagination(data.pagination);
+          setRekapSummary(sum);
+        }
+      } catch {
+        showToast("Gagal memuat rekapitulasi.", "error");
+      } finally {
+        setLoadingRekap(false);
+      }
+    },
+    [
+      filterTglAwal,
+      filterTglAkhir,
+      filterDivisi,
+      filterStatus,
+      rekapSearch,
+      rekapPage,
+      user.sessionToken,
+      onAuthExpired,
+      showToast,
+    ]
+  );
 
   useEffect(() => {
-    loadDashboard(selectedDate);
-  }, [loadDashboard, selectedDate]);
+    loadDashboard(selectedDate, dashPage);
+  }, [loadDashboard, selectedDate, dashPage]);
 
   useEffect(() => {
-    if (tab === "disiplin") loadPengaduan();
-    if (tab === "personel") loadKaryawan();
-    if (tab === "rekap") loadRekap();
-  }, [tab, loadPengaduan, loadKaryawan, loadRekap]);
+    if (tab === "disiplin") loadPengaduan(aduanPage);
+  }, [tab, loadPengaduan, aduanPage]);
+
+  useEffect(() => {
+    if (tab === "personel") loadKaryawan(karyawanPage);
+  }, [tab, loadKaryawan, karyawanPage]);
+
+  useEffect(() => {
+    if (tab === "rekap") loadRekap(rekapPage);
+  }, [tab, loadRekap, rekapPage]);
 
   async function handleApproveIzin(izinId: string, keputusan: "Disetujui" | "Ditolak") {
     try {
@@ -269,7 +443,10 @@ export default function AdminView({
       const data = await res.json();
       if (data.authExpired) return onAuthExpired(data.message);
       showToast(data.message, data.success ? "success" : "error");
-      if (data.success) loadDashboard();
+      if (data.success) {
+        dashCacheRef.current.clear();
+        loadDashboard(selectedDate, dashPage, true);
+      }
     } catch {
       showToast("Gagal memproses approval izin.", "error");
     }
@@ -295,7 +472,10 @@ export default function AdminView({
       const data = await res.json();
       if (data.authExpired) return onAuthExpired(data.message);
       showToast(data.message, data.success ? "success" : "error");
-      if (data.success) loadDashboard();
+      if (data.success) {
+        dashCacheRef.current.clear();
+        loadDashboard(selectedDate, dashPage, true);
+      }
     } catch {
       showToast("Gagal memproses persetujuan kepulangan.", "error");
     }
@@ -317,8 +497,10 @@ export default function AdminView({
       const data = await res.json();
       if (data.authExpired) return onAuthExpired(data.message);
       showToast(data.message, data.success ? "success" : "error");
-      loadPengaduan();
-      loadDashboard();
+      aduanCacheRef.current.clear();
+      dashCacheRef.current.clear();
+      loadPengaduan(aduanPage, true);
+      loadDashboard(selectedDate, dashPage, true);
     } catch {
       showToast("Gagal memperbarui putusan.", "error");
     }
@@ -360,7 +542,10 @@ export default function AdminView({
       const data = await res.json();
       if (data.authExpired) return onAuthExpired(data.message);
       showToast(data.message, data.success ? "success" : "error");
-      if (data.success) loadDashboard();
+      if (data.success) {
+        dashCacheRef.current.clear();
+        loadDashboard(selectedDate, dashPage, true);
+      }
     } catch {
       showToast("Gagal menyimpan lokasi.", "error");
     }
@@ -390,7 +575,10 @@ export default function AdminView({
       const data = await res.json();
       if (data.authExpired) return onAuthExpired(data.message);
       showToast(data.message, data.success ? "success" : "error");
-      if (data.success) loadDashboard();
+      if (data.success) {
+        dashCacheRef.current.clear();
+        loadDashboard(selectedDate, dashPage, true);
+      }
     } catch {
       showToast("Gagal menyimpan shift & standar kerja.", "error");
     }
@@ -424,8 +612,11 @@ export default function AdminView({
       setImportResult(data.message || "Selesai");
       showToast(data.message, data.success ? "success" : "error");
       if (data.success) {
-        loadDashboard();
-        loadKaryawan();
+        dashCacheRef.current.clear();
+        karyawanCacheRef.current.clear();
+        rekapCacheRef.current.clear();
+        aduanCacheRef.current.clear();
+        loadDashboard(selectedDate, dashPage, true);
       }
     } catch {
       showToast("Gagal menghubungi endpoint import CSV.", "error");
@@ -456,8 +647,10 @@ export default function AdminView({
       if (data.success) {
         setNewNama("");
         setNewWa("");
-        loadKaryawan();
-        loadDashboard();
+        karyawanCacheRef.current.clear();
+        dashCacheRef.current.clear();
+        loadKaryawan(karyawanPage, true);
+        loadDashboard(selectedDate, dashPage, true);
       }
     } catch {
       showToast("Gagal menambah personel.", "error");
@@ -475,8 +668,10 @@ export default function AdminView({
       const data = await res.json();
       if (data.authExpired) return onAuthExpired(data.message);
       showToast(data.message, data.success ? "success" : "error");
-      loadKaryawan();
-      loadDashboard();
+      karyawanCacheRef.current.clear();
+      dashCacheRef.current.clear();
+      loadKaryawan(karyawanPage, true);
+      loadDashboard(selectedDate, dashPage, true);
     } catch {
       showToast("Gagal mengubah status.", "error");
     }
@@ -499,37 +694,66 @@ export default function AdminView({
     }
   }
 
-  function exportRekapCsv() {
-    if (rekapList.length === 0) {
-      showToast("Tidak ada data rekap untuk diekspor.", "warning");
-      return;
+  async function exportRekapCsv() {
+    try {
+      showToast("Menyiapkan file CSV...", "info");
+      const qs = new URLSearchParams({
+        tglAwal: filterTglAwal,
+        tglAkhir: filterTglAkhir,
+        divisi: filterDivisi,
+        status: filterStatus,
+        search: rekapSearch,
+        exportAll: "1",
+      });
+      const res = await fetch(`/api/admin/rekap?${qs.toString()}`, {
+        headers: { Authorization: `Bearer ${user.sessionToken}` },
+      });
+      const data = await res.json();
+      if (data.authExpired) return onAuthExpired(data.message);
+      const rowsToExport: RekapItem[] = data.list || [];
+      if (rowsToExport.length === 0) {
+        showToast("Tidak ada data rekap untuk diekspor.", "warning");
+        return;
+      }
+      const headers = [
+        "LogID",
+        "Tanggal",
+        "Nama",
+        "Divisi",
+        "Shift",
+        "JamMasuk",
+        "StatusMasuk",
+        "JamPulang",
+        "TotalJam",
+        "ApprovalPulang",
+      ];
+      const csvRows = [
+        headers.join(","),
+        ...rowsToExport.map((r) =>
+          [
+            r.logId,
+            r.tanggal,
+            `"${r.nama}"`,
+            r.divisi,
+            r.shift,
+            r.jamMasuk,
+            r.statusMasuk,
+            r.jamPulang,
+            r.totalJam,
+            `"${r.statusApprovalPulang}"`,
+          ].join(",")
+        ),
+      ];
+      const blob = new Blob([csvRows.join("\n")], { type: "text/csv;charset=utf-8;" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `Rekap_Trisula_${filterTglAwal}_sd_${filterTglAkhir}.csv`;
+      a.click();
+    } catch {
+      showToast("Gagal mengekspor CSV.", "error");
     }
-    const headers = ["LogID", "Tanggal", "Nama", "Divisi", "Shift", "JamMasuk", "StatusMasuk", "JamPulang", "TotalJam", "ApprovalPulang"];
-    const csvRows = [
-      headers.join(","),
-      ...rekapList.map((r) =>
-        [
-          r.logId,
-          r.tanggal,
-          `"${r.nama}"`,
-          r.divisi,
-          r.shift,
-          r.jamMasuk,
-          r.statusMasuk,
-          r.jamPulang,
-          r.totalJam,
-          `"${r.statusApprovalPulang}"`,
-        ].join(",")
-      ),
-    ];
-    const blob = new Blob([csvRows.join("\n")], { type: "text/csv;charset=utf-8;" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `Rekap_Trisula_${filterTglAwal}_sd_${filterTglAkhir}.csv`;
-    a.click();
   }
 
-  // Calendar grid days
   const firstDayOfMonth = new Date(calYear, calMonth, 1).getDay();
   const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
   const activeDatesSet = new Set(dash?.datesWithActivity || []);
@@ -619,7 +843,7 @@ export default function AdminView({
         </button>
       </div>
 
-      {/* TAB: MONITORING + CALENDAR + TREND */}
+      {/* TAB: MONITORING */}
       {tab === "monitoring" && (
         <div className="space-y-5">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
@@ -645,6 +869,7 @@ export default function AdminView({
                   <button
                     type="button"
                     onClick={() => {
+                      setDashPage(1);
                       setSelectedDate(todayWib);
                       setCalYear(parseInt(todayWib.slice(0, 4), 10));
                       setCalMonth(parseInt(todayWib.slice(5, 7), 10) - 1);
@@ -685,7 +910,10 @@ export default function AdminView({
                     <button
                       key={ymd}
                       type="button"
-                      onClick={() => setSelectedDate(ymd)}
+                      onClick={() => {
+                        setDashPage(1);
+                        setSelectedDate(ymd);
+                      }}
                       className={`py-1.5 rounded text-xs font-mono-hud relative border transition ${
                         isSel
                           ? "bg-[#ff2a44] text-white border-white/50 font-bold"
@@ -715,7 +943,7 @@ export default function AdminView({
                 </div>
                 <button
                   type="button"
-                  onClick={() => loadDashboard(selectedDate)}
+                  onClick={() => loadDashboard(selectedDate, dashPage, true)}
                   disabled={loadingDash}
                   className="btn-hud btn-hud-ghost text-xs py-1.5 px-3"
                 >
@@ -753,11 +981,23 @@ export default function AdminView({
             </div>
           </div>
 
-          {/* Table Log Monitoring */}
+          {/* Paginated Table Log Monitoring */}
           <div className="hud-card p-5 overflow-x-auto">
-            <h3 className="font-hud text-base font-bold text-white mb-3">
-              LOG MONITORING PRESENSI ({selectedDate})
-            </h3>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+              <h3 className="font-hud text-base font-bold text-white">
+                LOG MONITORING PRESENSI ({selectedDate})
+              </h3>
+              <div className="relative w-full sm:w-64">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  className="input-hud pl-8 py-1.5 text-xs"
+                  placeholder="Cari nama / ID / divisi..."
+                  value={dashSearch}
+                  onChange={(e) => setDashSearch(e.target.value)}
+                />
+              </div>
+            </div>
             <table className="w-full text-left text-xs border-collapse">
               <thead>
                 <tr className="border-b border-white/15 text-slate-400 font-mono-hud">
@@ -765,12 +1005,14 @@ export default function AdminView({
                   <th className="py-2 pr-3">SHIFT</th>
                   <th className="py-2 pr-3">MASUK / PULANG</th>
                   <th className="py-2 pr-3">STATUS &amp; DURASI</th>
-                  <th className="py-2 pr-3">FOTO</th>
+                  <th className="py-2 pr-3">FOTO (LAZY)</th>
                   <th className="py-2">KETERANGAN</th>
                 </tr>
               </thead>
               <tbody>
-                {!dash || dash.logPresensiHariIni.length === 0 ? (
+                {loadingDash && !dash ? (
+                  <SkeletonRows cols={6} rows={4} />
+                ) : !dash || dash.logPresensiHariIni.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="py-8 text-center text-slate-400">
                       Belum ada rekaman presensi pada tanggal {selectedDate}.
@@ -823,20 +1065,30 @@ export default function AdminView({
                         )}
                       </td>
                       <td className="py-2.5 pr-3 space-x-1.5">
-                        {row.fotoMasuk && (
+                        {row.hasFotoMasuk && (
                           <button
                             type="button"
-                            onClick={() => onPreviewMedia(row.fotoMasuk, `Foto Masuk - ${row.nama}`)}
+                            onClick={() =>
+                              onPreviewLazyMedia(
+                                "presensi_masuk",
+                                row.logId,
+                                `Foto Masuk - ${row.nama}`
+                              )
+                            }
                             className="btn-hud btn-hud-ghost px-2 py-1 text-[10px]"
                           >
                             Masuk
                           </button>
                         )}
-                        {row.fotoPulang && (
+                        {row.hasFotoPulang && (
                           <button
                             type="button"
                             onClick={() =>
-                              onPreviewMedia(row.fotoPulang, `Foto Pulang - ${row.nama}`)
+                              onPreviewLazyMedia(
+                                "presensi_pulang",
+                                row.logId,
+                                `Foto Pulang - ${row.nama}`
+                              )
                             }
                             className="btn-hud btn-hud-ghost px-2 py-1 text-[10px]"
                           >
@@ -863,6 +1115,11 @@ export default function AdminView({
                 )}
               </tbody>
             </table>
+            <PaginationBar
+              pagination={dash?.pagination}
+              loading={loadingDash}
+              onPageChange={(nextPage) => setDashPage(nextPage)}
+            />
           </div>
         </div>
       )}
@@ -971,10 +1228,12 @@ export default function AdminView({
                       </td>
                       <td className="py-2.5 pr-3 max-w-xs">{iz.keterangan}</td>
                       <td className="py-2.5 pr-3">
-                        {iz.lampiranUrl ? (
+                        {iz.hasLampiran ? (
                           <button
                             type="button"
-                            onClick={() => onPreviewMedia(iz.lampiranUrl, `Lampiran ${iz.izinId}`)}
+                            onClick={() =>
+                              onPreviewLazyMedia("izin", iz.izinId, `Lampiran ${iz.izinId}`)
+                            }
                             className="btn-hud btn-hud-ghost px-2 py-1 text-[10px]"
                           >
                             Lihat Surat
@@ -1017,10 +1276,10 @@ export default function AdminView({
             </h3>
             <button
               type="button"
-              onClick={loadPengaduan}
+              onClick={() => loadPengaduan(aduanPage, true)}
               className="btn-hud btn-hud-ghost text-xs py-1 px-3"
             >
-              <RefreshCw className="w-3.5 h-3.5" /> Refresh
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingAduan ? "animate-spin" : ""}`} /> Refresh
             </button>
           </div>
           <table className="w-full text-left text-xs border-collapse">
@@ -1034,7 +1293,9 @@ export default function AdminView({
               </tr>
             </thead>
             <tbody>
-              {aduanList.length === 0 ? (
+              {loadingAduan && aduanList.length === 0 ? (
+                <SkeletonRows cols={5} rows={4} />
+              ) : aduanList.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="py-6 text-center text-slate-400">
                     Belum ada laporan pengaduan kedisiplinan.
@@ -1062,10 +1323,10 @@ export default function AdminView({
                       )}
                     </td>
                     <td className="py-2.5 space-x-1">
-                      {a.buktiFotoUrl && (
+                      {a.hasBuktiFoto && (
                         <button
                           type="button"
-                          onClick={() => onPreviewMedia(a.buktiFotoUrl, `Bukti ${a.aduanId}`)}
+                          onClick={() => onPreviewLazyMedia("aduan", a.aduanId, `Bukti ${a.aduanId}`)}
                           className="btn-hud btn-hud-ghost px-2 py-1 text-[10px]"
                         >
                           Foto
@@ -1084,25 +1345,27 @@ export default function AdminView({
               )}
             </tbody>
           </table>
+          <PaginationBar
+            pagination={aduanPagination}
+            loading={loadingAduan}
+            onPageChange={(nextPage) => setAduanPage(nextPage)}
+          />
         </div>
       )}
 
       {/* TAB: PENGATURAN LOKASI, SHIFT & IMPORT CSV GOOGLE SHEETS */}
       {tab === "pengaturan" && (
         <div className="space-y-5">
-          {/* IMPORT CSV WIDGET */}
           <div className="hud-card p-5 border-[#00ff9d]/40 space-y-4">
-            <div className="flex items-start justify-between flex-wrap gap-2">
-              <div>
-                <h3 className="font-hud text-base font-bold text-[#00ff9d] flex items-center gap-2">
-                  <Upload className="w-4 h-4" /> IMPORT DATA GOOGLE SHEETS (.CSV) KE NEON POSTGRESQL
-                </h3>
-                <p className="text-xs text-slate-300 mt-1">
-                  Ekspor tab di Google Sheets Anda via{" "}
-                  <strong>File → Download → Comma Separated Values (.csv)</strong>, lalu pilih
-                  target tabel dan unggah di bawah untuk langsung masuk ke database Neon.
-                </p>
-              </div>
+            <div>
+              <h3 className="font-hud text-base font-bold text-[#00ff9d] flex items-center gap-2">
+                <Upload className="w-4 h-4" /> IMPORT DATA GOOGLE SHEETS (.CSV) KE NEON POSTGRESQL
+              </h3>
+              <p className="text-xs text-slate-300 mt-1">
+                Ekspor tab di Google Sheets Anda via{" "}
+                <strong>File → Download → Comma Separated Values (.csv)</strong>, lalu pilih target
+                tabel dan unggah di bawah untuk langsung masuk ke database Neon.
+              </p>
             </div>
 
             <form onSubmit={handleRunCsvImport} className="space-y-3">
@@ -1173,7 +1436,6 @@ export default function AdminView({
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            {/* Location Settings */}
             <form onSubmit={handleSaveLokasi} className="hud-card p-5 space-y-3">
               <h3 className="font-hud text-base font-bold text-white flex items-center gap-2">
                 <MapPin className="w-4 h-4 text-[#ff2a44]" /> LOKASI KANTOR &amp; GEOFENCE
@@ -1249,7 +1511,6 @@ export default function AdminView({
               </button>
             </form>
 
-            {/* Shift & Standard Work Hours */}
             <form onSubmit={handleSaveShift} className="hud-card p-5 space-y-3">
               <h3 className="font-hud text-base font-bold text-white">
                 JADWAL SHIFT &amp; STANDAR JAM KERJA
@@ -1312,15 +1573,15 @@ export default function AdminView({
           <div className="flex flex-wrap gap-2 items-end no-print">
             <div>
               <label className="block font-mono-hud text-[11px] text-slate-400 mb-1">Dari Tanggal</label>
-              <input type="date" className="input-hud text-xs" value={filterTglAwal} onChange={(e) => setFilterTglAwal(e.target.value)} />
+              <input type="date" className="input-hud text-xs" value={filterTglAwal} onChange={(e) => { setRekapPage(1); setFilterTglAwal(e.target.value); }} />
             </div>
             <div>
               <label className="block font-mono-hud text-[11px] text-slate-400 mb-1">Sampai</label>
-              <input type="date" className="input-hud text-xs" value={filterTglAkhir} onChange={(e) => setFilterTglAkhir(e.target.value)} />
+              <input type="date" className="input-hud text-xs" value={filterTglAkhir} onChange={(e) => { setRekapPage(1); setFilterTglAkhir(e.target.value); }} />
             </div>
             <div>
               <label className="block font-mono-hud text-[11px] text-slate-400 mb-1">Divisi</label>
-              <select className="input-hud text-xs" value={filterDivisi} onChange={(e) => setFilterDivisi(e.target.value)}>
+              <select className="input-hud text-xs" value={filterDivisi} onChange={(e) => { setRekapPage(1); setFilterDivisi(e.target.value); }}>
                 <option value="SEMUA">SEMUA</option>
                 <option value="Pengamanan">Pengamanan</option>
                 <option value="Patroli">Patroli</option>
@@ -1330,13 +1591,17 @@ export default function AdminView({
             </div>
             <div>
               <label className="block font-mono-hud text-[11px] text-slate-400 mb-1">Status</label>
-              <select className="input-hud text-xs" value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)}>
+              <select className="input-hud text-xs" value={filterStatus} onChange={(e) => { setRekapPage(1); setFilterStatus(e.target.value); }}>
                 <option value="SEMUA">SEMUA</option>
                 <option value="Tepat Waktu">Tepat Waktu</option>
                 <option value="Terlambat">Terlambat</option>
               </select>
             </div>
-            <button type="button" onClick={loadRekap} className="btn-hud text-xs">
+            <div>
+              <label className="block font-mono-hud text-[11px] text-slate-400 mb-1">Cari Nama/ID</label>
+              <input type="text" className="input-hud text-xs" placeholder="Cari..." value={rekapSearch} onChange={(e) => { setRekapPage(1); setRekapSearch(e.target.value); }} />
+            </div>
+            <button type="button" onClick={() => loadRekap(1, true)} className="btn-hud text-xs">
               Terapkan Filter
             </button>
             <button type="button" onClick={exportRekapCsv} className="btn-hud btn-hud-green text-xs">
@@ -1368,28 +1633,43 @@ export default function AdminView({
                 </tr>
               </thead>
               <tbody>
-                {rekapList.map((r) => (
-                  <tr key={r.logId} className="border-b border-white/5">
-                    <td className="py-2 pr-3 font-mono-hud">{r.tanggal}</td>
-                    <td className="py-2 pr-3 font-semibold text-white">{r.nama}</td>
-                    <td className="py-2 pr-3">{r.divisi}</td>
-                    <td className="py-2 pr-3">{r.shift}</td>
-                    <td className="py-2 pr-3 font-mono-hud">{r.jamMasuk}</td>
-                    <td className="py-2 pr-3 font-mono-hud">{r.jamPulang || "-"}</td>
-                    <td className="py-2 pr-3 font-mono-hud">{r.totalJam || "-"}</td>
-                    <td className="py-2">{r.statusMasuk}</td>
+                {loadingRekap && rekapList.length === 0 ? (
+                  <SkeletonRows cols={8} rows={5} />
+                ) : rekapList.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="py-6 text-center text-slate-400">
+                      Tidak ada data presensi pada rentang filter ini.
+                    </td>
                   </tr>
-                ))}
+                ) : (
+                  rekapList.map((r) => (
+                    <tr key={r.logId} className="border-b border-white/5">
+                      <td className="py-2 pr-3 font-mono-hud">{r.tanggal}</td>
+                      <td className="py-2 pr-3 font-semibold text-white">{r.nama}</td>
+                      <td className="py-2 pr-3">{r.divisi}</td>
+                      <td className="py-2 pr-3">{r.shift}</td>
+                      <td className="py-2 pr-3 font-mono-hud">{r.jamMasuk}</td>
+                      <td className="py-2 pr-3 font-mono-hud">{r.jamPulang || "-"}</td>
+                      <td className="py-2 pr-3 font-mono-hud">{r.totalJam || "-"}</td>
+                      <td className="py-2">{r.statusMasuk}</td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
+          <PaginationBar
+            pagination={rekapPagination}
+            loading={loadingRekap}
+            onPageChange={(nextPage) => setRekapPage(nextPage)}
+          />
         </div>
       )}
 
       {/* TAB: KELOLA PERSONEL */}
       {tab === "personel" && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <form onSubmit={handleTambahPersonel} className="lg:col-span-4 hud-card p-5 space-y-3">
+          <form onSubmit={handleTambahPersonel} className="lg:col-span-4 hud-card p-5 space-y-3 h-fit">
             <h3 className="font-hud text-sm font-bold text-white">TAMBAH PERSONEL BARU</h3>
             <input type="text" className="input-hud text-xs" placeholder="Nama Lengkap" value={newNama} onChange={(e) => setNewNama(e.target.value)} required />
             <div className="grid grid-cols-2 gap-2">
@@ -1416,9 +1696,21 @@ export default function AdminView({
           </form>
 
           <div className="lg:col-span-8 hud-card p-5 overflow-x-auto">
-            <h3 className="font-hud text-sm font-bold text-white mb-3">
-              DAFTAR PERSONEL TERDAFTAR ({karyawanList.length})
-            </h3>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+              <h3 className="font-hud text-sm font-bold text-white">
+                DAFTAR PERSONEL TERDAFTAR ({karyawanPagination?.total || karyawanList.length})
+              </h3>
+              <div className="relative w-full sm:w-56">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  className="input-hud pl-8 py-1.5 text-xs"
+                  placeholder="Cari nama / ID / divisi..."
+                  value={karyawanSearch}
+                  onChange={(e) => setKaryawanSearch(e.target.value)}
+                />
+              </div>
+            </div>
             <table className="w-full text-left text-xs border-collapse">
               <thead>
                 <tr className="border-b border-white/15 text-slate-400 font-mono-hud">
@@ -1430,43 +1722,58 @@ export default function AdminView({
                 </tr>
               </thead>
               <tbody>
-                {karyawanList.map((k) => (
-                  <tr key={k.id} className="border-b border-white/5">
-                    <td className="py-2 pr-3 font-mono-hud">{k.id}</td>
-                    <td className="py-2 pr-3">
-                      <div className="font-bold text-white">{k.nama}</div>
-                      <div className="text-slate-400">{k.divisi} • {k.jabatan}</div>
-                    </td>
-                    <td className="py-2 pr-3">
-                      <span className={`badge-hud ${k.role === "Admin" ? "badge-late" : "badge-info"}`}>
-                        {k.role}
-                      </span>
-                    </td>
-                    <td className="py-2 pr-3">
-                      <span className={`badge-hud ${k.status === "Aktif" ? "badge-ontime" : "badge-warn"}`}>
-                        {k.status}
-                      </span>
-                    </td>
-                    <td className="py-2 flex gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => handleTogglePersonel(k.id)}
-                        className="btn-hud btn-hud-ghost px-2 py-1 text-[10px]"
-                      >
-                        Aktif/Nonaktif
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleResetPin(k.id)}
-                        className="btn-hud px-2 py-1 text-[10px]"
-                      >
-                        Reset PIN
-                      </button>
+                {loadingKaryawan && karyawanList.length === 0 ? (
+                  <SkeletonRows cols={5} rows={5} />
+                ) : karyawanList.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-6 text-center text-slate-400">
+                      Personel tidak ditemukan.
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  karyawanList.map((k) => (
+                    <tr key={k.id} className="border-b border-white/5">
+                      <td className="py-2 pr-3 font-mono-hud">{k.id}</td>
+                      <td className="py-2 pr-3">
+                        <div className="font-bold text-white">{k.nama}</div>
+                        <div className="text-slate-400">{k.divisi} • {k.jabatan}</div>
+                      </td>
+                      <td className="py-2 pr-3">
+                        <span className={`badge-hud ${k.role === "Admin" ? "badge-late" : "badge-info"}`}>
+                          {k.role}
+                        </span>
+                      </td>
+                      <td className="py-2 pr-3">
+                        <span className={`badge-hud ${k.status === "Aktif" ? "badge-ontime" : "badge-warn"}`}>
+                          {k.status}
+                        </span>
+                      </td>
+                      <td className="py-2 flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleTogglePersonel(k.id)}
+                          className="btn-hud btn-hud-ghost px-2 py-1 text-[10px]"
+                        >
+                          Aktif/Nonaktif
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleResetPin(k.id)}
+                          className="btn-hud px-2 py-1 text-[10px]"
+                        >
+                          Reset PIN
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
+            <PaginationBar
+              pagination={karyawanPagination}
+              loading={loadingKaryawan}
+              onPageChange={(nextPage) => setKaryawanPage(nextPage)}
+            />
           </div>
         </div>
       )}

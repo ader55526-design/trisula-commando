@@ -29,6 +29,13 @@ export interface SystemConfig {
   MaxShiftPerHari: number;
 }
 
+export interface PaginationMeta {
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+}
+
 export interface ActiveSession {
   logId: string;
   tanggal: string;
@@ -36,7 +43,6 @@ export interface ActiveSession {
   jamMasuk: string;
   jamMasukEpochMs: number;
   standarMinimalMenit: number;
-  fotoMasuk?: string;
   statusMasuk: string;
   isLintasHari?: boolean;
 }
@@ -57,6 +63,7 @@ export interface AdminDashboardData {
   todayStr: string;
   filterDate: string;
   config: SystemConfig;
+  pagination?: PaginationMeta;
   kpi: {
     totalPersonel: number;
     hadir: number;
@@ -80,10 +87,10 @@ export interface AdminDashboardData {
     shift: string;
     jamMasuk: string;
     statusMasuk: string;
-    fotoMasuk: string;
+    hasFotoMasuk: boolean;
     jamPulang: string;
     statusPulang: string;
-    fotoPulang: string;
+    hasFotoPulang: boolean;
     lokasiPulang: string;
     alasanTerlambat: string;
     alasanLuarRadius: string;
@@ -104,7 +111,7 @@ export interface AdminDashboardData {
     tanggalSelesai: string;
     jumlahHari: number;
     keterangan: string;
-    lampiranUrl: string;
+    hasLampiran: boolean;
   }>;
   pendingPulangDaruratList: Array<{
     logId: string;

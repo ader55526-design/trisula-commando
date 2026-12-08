@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
-import { eq } from "drizzle-orm";
+import { asc, count, eq, ilike, or } from "drizzle-orm";
 import { getDb, dataKaryawan } from "@/db";
-import { extractTokenFromRequest, verifikasiSesiServer } from "@/lib/auth";
+import { extractTokenFromRequest, invalidateUserSessionCache, verifikasiSesiServer } from "@/lib/auth";
 import { generateSequentialId, getWibParts } from "@/lib/attendance";
 
 export async function GET(req: Request) {
@@ -18,19 +18,53 @@ export async function GET(req: Request) {
       });
     }
 
-    const db = getDb();
-    const rows = await db.select().from(dataKaryawan);
-    const list = rows.map((r) => ({
-      id: r.id,
-      nama: r.nama,
-      divisi: r.divisi,
-      jabatan: r.jabatan,
-      noWhatsApp: r.noWhatsapp,
-      role: r.role,
-      status: r.status,
-    }));
+    const page = Math.max(1, parseInt(url.searchParams.get("page") || "1", 10) || 1);
+    const pageSize = Math.min(
+      50,
+      Math.max(5, parseInt(url.searchParams.get("pageSize") || "20", 10) || 20)
+    );
+    const search = (url.searchParams.get("search") || "").trim();
 
-    return NextResponse.json({ success: true, list });
+    const whereClause = search
+      ? or(
+          ilike(dataKaryawan.nama, `%${search}%`),
+          ilike(dataKaryawan.id, `%${search}%`),
+          ilike(dataKaryawan.divisi, `%${search}%`)
+        )
+      : undefined;
+
+    const db = getDb();
+    const [totalRows, rows] = await Promise.all([
+      db.select({ total: count() }).from(dataKaryawan).where(whereClause),
+      db
+        .select({
+          id: dataKaryawan.id,
+          nama: dataKaryawan.nama,
+          divisi: dataKaryawan.divisi,
+          jabatan: dataKaryawan.jabatan,
+          noWhatsApp: dataKaryawan.noWhatsapp,
+          role: dataKaryawan.role,
+          status: dataKaryawan.status,
+        })
+        .from(dataKaryawan)
+        .where(whereClause)
+        .orderBy(asc(dataKaryawan.id))
+        .limit(pageSize)
+        .offset((page - 1) * pageSize),
+    ]);
+
+    const total = Number(totalRows[0]?.total ?? 0);
+
+    return NextResponse.json({
+      success: true,
+      pagination: {
+        page,
+        pageSize,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / pageSize)),
+      },
+      list: rows,
+    });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : "Gagal memuat data personel";
     return NextResponse.json({ success: false, message: msg }, { status: 500 });
@@ -94,9 +128,10 @@ export async function POST(req: Request) {
     if (action === "TOGGLE_STATUS") {
       const targetId = String(body.targetId || "").trim();
       const rows = await db
-        .select()
+        .select({ status: dataKaryawan.status })
         .from(dataKaryawan)
-        .where(eq(dataKaryawan.id, targetId));
+        .where(eq(dataKaryawan.id, targetId))
+        .limit(1);
       if (rows.length === 0) {
         return NextResponse.json({ success: false, message: "Personel tidak ditemukan." });
       }
@@ -105,6 +140,7 @@ export async function POST(req: Request) {
         .update(dataKaryawan)
         .set({ status: statusBaru })
         .where(eq(dataKaryawan.id, targetId));
+      invalidateUserSessionCache(targetId);
 
       return NextResponse.json({
         success: true,
@@ -118,7 +154,8 @@ export async function POST(req: Request) {
       const rows = await db
         .select({ id: dataKaryawan.id })
         .from(dataKaryawan)
-        .where(eq(dataKaryawan.id, targetId));
+        .where(eq(dataKaryawan.id, targetId))
+        .limit(1);
       if (rows.length === 0) {
         return NextResponse.json({ success: false, message: "Personel tidak ditemukan." });
       }

@@ -2840,6 +2840,19 @@
       const selShift = document.getElementById('selectShiftKerja');
       const badgeSesi = document.getElementById('sesiPresensiStatusBadge');
 
+      if (selShift) {
+        Array.from(selShift.options).forEach(opt => {
+          if (opt.value === "Shift Sekwan") {
+            opt.hidden = !isSekwan;
+            opt.disabled = !isSekwan;
+          } else {
+            opt.hidden = isSekwan;
+            opt.disabled = isSekwan;
+          }
+        });
+        selShift.disabled = isSekwan;
+      }
+
       if (isSekwan && selShift) {
         selShift.value = "Shift Sekwan";
       } else if (selShift && !state.sesiAktif) {

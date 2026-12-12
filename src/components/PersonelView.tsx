@@ -679,29 +679,68 @@ export default function PersonelView({
             </div>
 
             {aksi === "MASUK" && (
-              <div>
-                <label className="block font-mono-hud text-xs text-slate-300 mb-1">
-                  PILIH SHIFT OPERASIONAL
-                </label>
-                <select
-                  className="input-hud"
-                  value={shift}
-                  disabled={isSekwan}
-                  onChange={(e) => setShift(e.target.value)}
-                >
-                  <option value="Shift 1">
-                    Shift 1 ({config.Shift1Mulai} - {config.Shift1Selesai} WIB)
-                  </option>
-                  <option value="Shift 2">
-                    Shift 2 ({config.Shift2Mulai} - {config.Shift2Selesai} WIB)
-                  </option>
-                  <option value="Shift 3">
-                    Shift 3 Malam ({config.Shift3Mulai} - {config.Shift3Selesai} WIB)
-                  </option>
-                  <option value="Shift Sekwan">
-                    Shift Khusus Sekwan ({config.ShiftSekwanMulai} - {config.ShiftSekwanSelesai} WIB)
-                  </option>
-                </select>
+              <div className="space-y-3">
+                {sesiAktif && (
+                  <div className="p-3.5 rounded-lg border border-red-500/60 bg-red-950/60 text-xs text-red-200 space-y-2">
+                    <div className="font-bold text-red-100">
+                      ⚠️ Sesi {sesiAktif.shift} (Masuk {sesiAktif.jamMasuk}) Belum Absen Pulang
+                    </div>
+                    <p className="opacity-90 leading-relaxed">
+                      Anda tidak bisa melakukan Absen Masuk shift baru sebelum menyelesaikan Absen Pulang sesi aktif terlebih dahulu.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAksi("PULANG");
+                        setAlasanTerlambat("");
+                      }}
+                      className="btn-hud text-[11px] py-1.5 px-3"
+                    >
+                      LANJUT KE ABSEN PULANG →
+                    </button>
+                  </div>
+                )}
+
+                {!sesiAktif && totalSesiHariIni >= maxShiftPerHari && (
+                  <div className="p-3.5 rounded-lg border border-amber-400/50 bg-amber-950/50 text-xs text-amber-200">
+                    Kuota maksimal {maxShiftPerHari} sesi shift hari ini sudah terpenuhi.
+                  </div>
+                )}
+
+                <div>
+                  <label className="block font-mono-hud text-xs text-slate-300 mb-1">
+                    PILIH SHIFT OPERASIONAL
+                  </label>
+                  <select
+                    className="input-hud"
+                    value={shift}
+                    disabled={isSekwan}
+                    onChange={(e) => setShift(e.target.value)}
+                  >
+                    {isSekwan ? (
+                      <option value="Shift Sekwan">
+                        Shift Khusus Sekwan ({config.ShiftSekwanMulai} - {config.ShiftSekwanSelesai} WIB)
+                      </option>
+                    ) : (
+                      <>
+                        <option value="Shift 1">
+                          Shift 1 ({config.Shift1Mulai} - {config.Shift1Selesai} WIB)
+                        </option>
+                        <option value="Shift 2">
+                          Shift 2 ({config.Shift2Mulai} - {config.Shift2Selesai} WIB)
+                        </option>
+                        <option value="Shift 3">
+                          Shift 3 Malam ({config.Shift3Mulai} - {config.Shift3Selesai} WIB)
+                        </option>
+                      </>
+                    )}
+                  </select>
+                  <p className="mt-1 text-[11px] text-slate-400">
+                    {isSekwan
+                      ? "Terkunci ke Shift Sekwan sesuai divisi Anda."
+                      : `Hanya Shift 1/2/3 tersedia sesuai Divisi ${user.divisi} (Shift Sekwan khusus staf Sekwan).`}
+                  </p>
+                </div>
               </div>
             )}
 
@@ -732,6 +771,18 @@ export default function PersonelView({
                     className="btn-hud btn-hud-ghost text-xs py-1.5 px-3 mt-1"
                   >
                     <RefreshCw className="w-3.5 h-3.5" /> COBA LAGI MUAT DATA
+                  </button>
+                )}
+                {!sesiAktif && loadState === "ready" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAksi("MASUK");
+                      setAlasanPulangCepat("");
+                    }}
+                    className="btn-hud text-xs py-1.5 px-3 mt-1"
+                  >
+                    PINDAH KE ABSEN MASUK →
                   </button>
                 )}
               </div>
@@ -835,8 +886,13 @@ export default function PersonelView({
 
             <button
               type="submit"
-              disabled={submittingPresensi}
-              className="btn-hud btn-hud-green w-full py-3"
+              disabled={
+                submittingPresensi ||
+                loadState !== "ready" ||
+                (aksi === "MASUK" && (sesiAktif !== null || totalSesiHariIni >= maxShiftPerHari)) ||
+                (aksi === "PULANG" && !sesiAktif)
+              }
+              className="btn-hud btn-hud-green w-full py-3 disabled:opacity-45 disabled:cursor-not-allowed"
             >
               <Send className="w-4 h-4" />
               {submittingPresensi ? "MENGIRIM KE NEON CLOUD..." : `KIRIM ABSEN ${aksi}`}

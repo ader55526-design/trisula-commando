@@ -37,7 +37,29 @@ export async function POST(req: Request) {
     const userDivisi = auth.user.divisi;
 
     const jenisAksi = String(body.jenisAksi || "").trim();
-    const shift = String(body.shift || "Shift 1").trim();
+    const rawShift = String(body.shift || "Shift 1").trim();
+    const isSekwanUser = userDivisi.toLowerCase().includes("sekwan");
+    const allowedShifts = ["Shift 1", "Shift 2", "Shift 3", "Shift Sekwan"];
+    const shift = allowedShifts.includes(rawShift)
+      ? rawShift
+      : isSekwanUser
+      ? "Shift Sekwan"
+      : "Shift 1";
+
+    if (jenisAksi === "MASUK") {
+      if (!isSekwanUser && shift === "Shift Sekwan") {
+        return NextResponse.json({
+          success: false,
+          message: `Shift Sekwan khusus untuk personel Divisi Sekwan. Personel ${userDivisi} wajib memilih Shift 1, Shift 2, atau Shift 3.`,
+        });
+      }
+      if (isSekwanUser && shift !== "Shift Sekwan") {
+        return NextResponse.json({
+          success: false,
+          message: "Personel Divisi Sekwan wajib menggunakan Shift Sekwan.",
+        });
+      }
+    }
     const userLat = parseFloat(String(body.latitude ?? "").replace(/,/g, ".").trim());
     const userLng = parseFloat(String(body.longitude ?? "").replace(/,/g, ".").trim());
     const fotoBase64 = String(body.fotoBase64 || "");

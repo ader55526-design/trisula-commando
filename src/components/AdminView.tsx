@@ -496,6 +496,64 @@ export default function AdminView({
     }
   }
 
+  async function handleTutupSesiAdmin(logId: string, nama: string, shift: string) {
+    const catatan = prompt(
+      `Tutup paksa sesi aktif ${nama} (${shift}) karena lupa absen pulang?\nCatatan Admin:`,
+      "Lupa absen pulang - ditutup oleh Admin"
+    );
+    if (catatan === null) return;
+    try {
+      const res = await fetch("/api/admin/approvals", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({
+          type: "TUTUP_SESI_ADMIN",
+          logId,
+          catatanAdmin: catatan,
+        }),
+      });
+      const data = await res.json();
+      if (data.authExpired) return onAuthExpired(data.message);
+      showToast(data.message, data.success ? "success" : "error");
+      if (data.success) {
+        dashCacheRef.current.clear();
+        rekapCacheRef.current.clear();
+        loadDashboard(selectedDate, dashPage, true);
+      }
+    } catch {
+      showToast("Gagal menutup sesi presensi.", "error");
+    }
+  }
+
+  async function handleKoreksiShift(logId: string, nama: string, currentShift: string) {
+    const pilihan = prompt(
+      `Koreksi shift untuk ${nama} (saat ini: ${currentShift}).\nKetik tepat salah satu: Shift 1, Shift 2, Shift 3, Shift Sekwan`,
+      currentShift === "Shift Sekwan" ? "Shift 1" : currentShift
+    );
+    if (!pilihan) return;
+    try {
+      const res = await fetch("/api/admin/approvals", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({
+          type: "KOREKSI_SHIFT",
+          logId,
+          shiftBaru: pilihan.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (data.authExpired) return onAuthExpired(data.message);
+      showToast(data.message, data.success ? "success" : "error");
+      if (data.success) {
+        dashCacheRef.current.clear();
+        rekapCacheRef.current.clear();
+        loadDashboard(selectedDate, dashPage, true);
+      }
+    } catch {
+      showToast("Gagal mengoreksi shift.", "error");
+    }
+  }
+
   async function handleUpdateAduan(aduanId: string) {
     const status = prompt(
       "Status baru (Dalam Investigasi / Sanksi Diberikan / Selesai - Tidak Terbukti):",
@@ -1042,8 +1100,17 @@ export default function AdminView({
                           {row.id} • {row.divisi}
                         </div>
                       </td>
-                      <td className="py-2.5 pr-3">
-                        <span className="badge-hud badge-info">{row.shift}</span>
+                      <td className="py-2.5 pr-3 space-y-1">
+                        <div>
+                          <span className="badge-hud badge-info">{row.shift}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleKoreksiShift(row.logId, row.nama, row.shift)}
+                          className="text-[10px] font-mono-hud text-sky-400 hover:text-sky-200 underline"
+                        >
+                          Ubah Shift
+                        </button>
                       </td>
                       <td className="py-2.5 pr-3 font-mono-hud">
                         <div>IN: {row.jamMasuk}</div>
@@ -1076,7 +1143,16 @@ export default function AdminView({
                             )}
                           </div>
                         ) : (
-                          <span className="badge-hud badge-info">BERTUGAS</span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="badge-hud badge-info">BERTUGAS</span>
+                            <button
+                              type="button"
+                              onClick={() => handleTutupSesiAdmin(row.logId, row.nama, row.shift)}
+                              className="btn-hud btn-hud-ghost px-2 py-0.5 text-[10px] text-amber-300 border-amber-400/40"
+                            >
+                              Tutup Sesi
+                            </button>
+                          </div>
                         )}
                       </td>
                       <td className="py-2.5 pr-3 space-x-1.5">

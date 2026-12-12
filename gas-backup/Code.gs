@@ -777,6 +777,21 @@ function apiSubmitPresensi(payload) {
 
     var jenisAksi = payload.jenisAksi; // "MASUK" atau "PULANG"
     var shift = String(payload.shift || "Shift 1").trim();
+    var isSekwanUser = String(userDivisi || "").toLowerCase().indexOf("sekwan") !== -1;
+    if (jenisAksi === "MASUK") {
+      if (!isSekwanUser && shift === "Shift Sekwan") {
+        return {
+          success: false,
+          message: "Shift Sekwan khusus personel Divisi Sekwan. Personel " + userDivisi + " wajib memilih Shift 1, Shift 2, atau Shift 3."
+        };
+      }
+      if (isSekwanUser && shift !== "Shift Sekwan") {
+        return {
+          success: false,
+          message: "Personel Divisi Sekwan wajib memilih Shift Sekwan."
+        };
+      }
+    }
     var userLat = parseFloat(String(payload.latitude).replace(/,/g, ".").trim());
     var userLng = parseFloat(String(payload.longitude).replace(/,/g, ".").trim());
     var fotoBase64 = payload.fotoBase64 || "";
